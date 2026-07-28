@@ -35,3 +35,26 @@ def test_settings_normalizes_device_values() -> None:
 
     assert settings.input_device is None
     assert settings.output_device == 4
+
+
+def test_settings_rejects_vad_incompatible_environment_audio_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_SAMPLE_RATE", "44100")
+    monkeypatch.setenv("VOICE_FRAME_MS", "25")
+
+    with pytest.raises(ValidationError):
+        Settings(llm_api_key="secret")
+
+
+def test_settings_accepts_web_rtc_vad_environment_audio_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_SAMPLE_RATE", "16000")
+    monkeypatch.setenv("VOICE_FRAME_MS", "20")
+
+    settings = Settings(llm_api_key="secret")
+
+    assert settings.sample_rate == 16_000
+    assert settings.frame_ms == 20
+    assert settings.frame_samples == 320

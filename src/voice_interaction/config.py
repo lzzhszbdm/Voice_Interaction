@@ -1,8 +1,9 @@
 """Typed runtime configuration for the voice interaction MVP."""
 
 from pathlib import Path
+from typing import Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -60,6 +61,18 @@ class Settings(BaseSettings):
             if stripped_value.isdigit():
                 return int(stripped_value)
         return value
+
+    @model_validator(mode="after")
+    def validate_vad_audio_settings(self) -> Self:
+        if self.sample_rate not in {8_000, 16_000, 32_000, 48_000}:
+            raise ValueError(
+                "sample_rate must be one of 8000, 16000, 32000, or 48000 for WebRTC VAD"
+            )
+        if self.frame_ms not in {10, 20, 30}:
+            raise ValueError("frame_ms must be one of 10, 20, or 30 for WebRTC VAD")
+        if self.sample_rate * self.frame_ms % 1_000:
+            raise ValueError("sample_rate * frame_ms must be divisible by 1000")
+        return self
 
     @property
     def frame_samples(self) -> int:
