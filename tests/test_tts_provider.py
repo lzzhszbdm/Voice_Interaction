@@ -105,3 +105,25 @@ async def test_synthesize_reports_piper_cli_failure(
         match="Piper synthesis failed with exit code 2: bad model",
     ):
         await provider.synthesize("turn-cli-error", "你好")
+
+
+def test_run_piper_encodes_text_input_as_utf_8(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.tts import piper_provider
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*args: object, **kwargs: object) -> SimpleNamespace:
+        captured["command"] = args[0]
+        captured.update(kwargs)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(piper_provider.subprocess, "run", fake_run)
+
+    piper_provider._run_piper(["piper", "--model", "zh.onnx"], "你好，机器人。")
+
+    assert captured["command"] == ["piper", "--model", "zh.onnx"]
+    assert captured["input"] == "你好，机器人。"
+    assert captured["text"] is True
+    assert captured["encoding"] == "utf-8"

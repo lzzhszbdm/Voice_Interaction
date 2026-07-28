@@ -96,6 +96,7 @@ def _run_piper(command: list[str], text: str) -> None:
             command,
             input=text,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )
