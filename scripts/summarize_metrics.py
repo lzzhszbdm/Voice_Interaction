@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections.abc import Iterable
 from numbers import Real
 from pathlib import Path
@@ -20,6 +21,8 @@ def successful_eou_latencies(records: Iterable[dict[str, object]]) -> list[float
             record.get("error") is None
             and isinstance(latency_ms, Real)
             and not isinstance(latency_ms, bool)
+            and math.isfinite(latency_ms)
+            and latency_ms >= 0
         ):
             values.append(float(latency_ms))
     return values

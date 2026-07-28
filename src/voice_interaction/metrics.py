@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from numbers import Integral
 from pathlib import Path
+from threading import Lock
 
 
 def _validate_timestamp(timestamp_ns: object, name: str) -> int:
@@ -15,6 +16,12 @@ def _validate_timestamp(timestamp_ns: object, name: str) -> int:
     if timestamp_ns < 0:
         raise ValueError(f"{name} must be non-negative")
     return int(timestamp_ns)
+
+
+def _validate_nonblank_string(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a nonblank string")
+    return value
 
 
 @dataclass(slots=True)
@@ -28,13 +35,23 @@ class TurnMetrics:
     error: str | None = None
 
     def __post_init__(self) -> None:
+        _validate_nonblank_string(self.turn_id, "turn_id")
+        if not isinstance(self.transcript, str):
+            raise ValueError("transcript must be a string")
+        if not isinstance(self.reply_text, str):
+            raise ValueError("reply_text must be a string")
+        if self.error is not None and not isinstance(self.error, str):
+            raise ValueError("error must be a string or None")
         self.timestamps_ns = {
-            name: _validate_timestamp(timestamp_ns, name)
+            _validate_nonblank_string(name, "timestamp name"): _validate_timestamp(
+                timestamp_ns, name
+            )
             for name, timestamp_ns in self.timestamps_ns.items()
         }
 
     def mark(self, name: str, timestamp_ns: int) -> None:
         """Record a named, non-negative integer monotonic-clock timestamp."""
+        name = _validate_nonblank_string(name, "timestamp name")
         self.timestamps_ns[name] = _validate_timestamp(timestamp_ns, name)
 
     def elapsed_ms(self, start: str, end: str) -> float | None:
@@ -60,14 +77,21 @@ class TurnMetrics:
 
 
 class JsonlMetricsSink:
-    """Append non-audio per-turn metrics records to a UTF-8 JSON Lines file."""
+    """Thread-safe, single-process JSONL appender for non-audio turn metrics."""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = Lock()
 
     def write(self, metrics: TurnMetrics) -> None:
-        """Append one metrics record without recording raw audio or credentials."""
-        with self.path.open("a", encoding="utf-8", newline="\n") as stream:
-            json.dump(metrics.as_record(), stream, ensure_ascii=False)
-            stream.write("\n")
+        """Atomically append one JSON line within this process.
+
+        Record construction and encoding happen before the file is opened, so a
+        serialization failure cannot leave a partial line behind. The lock only
+        coordinates threads in this process; it is not a cross-process lock.
+        """
+        encoded_record = json.dumps(metrics.as_record(), ensure_ascii=False).encode("utf-8")
+        with self._lock:
+            with self.path.open("ab") as stream:
+                stream.write(encoded_record + b"\n")
