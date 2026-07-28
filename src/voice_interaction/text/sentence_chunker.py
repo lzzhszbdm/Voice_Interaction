@@ -18,7 +18,11 @@ class SentenceChunker:
 
     def __init__(self, max_chars: int = 48) -> None:
         """Create a chunker using the same bounds as reply chunk settings."""
-        if isinstance(max_chars, bool) or not self._MIN_CHARS <= max_chars <= self._MAX_CHARS:
+        if (
+            isinstance(max_chars, bool)
+            or not isinstance(max_chars, int)
+            or not self._MIN_CHARS <= max_chars <= self._MAX_CHARS
+        ):
             raise ValueError(
                 f"max_chars must be between {self._MIN_CHARS} and {self._MAX_CHARS}"
             )
@@ -59,8 +63,16 @@ class SentenceChunker:
 
     def _split_index(self) -> int:
         """Return a non-zero split point no later than ``max_chars``."""
+        if self._buffer[self._max_chars] in self._SENTENCE_TERMINATORS:
+            for index in range(self._max_chars - 1, -1, -1):
+                if index and not self._buffer[index].isspace():
+                    return index
+
         for index in range(self._max_chars - 1, -1, -1):
-            if self._buffer[index] in self._PREFERRED_SPLIT_CHARS:
+            if (
+                self._buffer[index] in self._PREFERRED_SPLIT_CHARS
+                and self._buffer[: index + 1].strip()
+            ):
                 return index + 1
         return self._max_chars
 

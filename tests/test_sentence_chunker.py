@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from voice_interaction.text import SentenceChunker
 
 
@@ -44,3 +46,34 @@ def test_flush_returns_an_unterminated_remainder_once() -> None:
     assert chunker.push("still waiting") == []
     assert chunker.flush() == ["still waiting"]
     assert chunker.flush() == []
+
+
+@pytest.mark.parametrize("terminator", ".。！？!?")
+def test_push_keeps_a_boundary_terminator_with_text(terminator: str) -> None:
+    text = f"abcdefghijkl{terminator}"
+    chunker = SentenceChunker(max_chars=12)
+
+    chunks = chunker.push(text)
+
+    assert chunks == ["abcdefghijk", f"l{terminator}"]
+    assert all(chunk.strip(".。！？!?") for chunk in chunks)
+    assert all(len(chunk) <= 12 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+def test_push_does_not_emit_leading_whitespace_as_a_chunk() -> None:
+    text = "  abcdefghijklmn"
+    chunker = SentenceChunker(max_chars=12)
+
+    chunks = [*chunker.push(text), *chunker.flush()]
+
+    assert chunks == ["  abcdefghij", "klmn"]
+    assert all(chunk.strip() for chunk in chunks)
+    assert all(len(chunk) <= 12 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+@pytest.mark.parametrize("max_chars", [True, False, 48.0, "48", None])
+def test_init_rejects_boolean_and_non_integer_max_chars(max_chars: object) -> None:
+    with pytest.raises(ValueError, match="max_chars must be between 12 and 120"):
+        SentenceChunker(max_chars=max_chars)  # type: ignore[arg-type]
