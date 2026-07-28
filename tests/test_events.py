@@ -107,6 +107,58 @@ def test_audio_frame_rejects_negative_sequence() -> None:
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("sample_rate", float("nan")),
+        ("captured_ns", float("nan")),
+        ("sequence", float("nan")),
+        ("sample_rate", 16_000.5),
+        ("captured_ns", 1.5),
+        ("sequence", 1.5),
+        ("sample_rate", float("inf")),
+        ("captured_ns", True),
+        ("sequence", False),
+    ],
+)
+def test_audio_frame_rejects_non_integer_metadata(field: str, value: object) -> None:
+    metadata: dict[str, object] = {
+        "sample_rate": 16_000,
+        "captured_ns": 0,
+        "sequence": 0,
+    }
+    metadata[field] = value
+
+    with pytest.raises(ValueError):
+        AudioFrame(samples=_samples(), **metadata)
+
+
+def test_audio_frame_accepts_numpy_integer_metadata() -> None:
+    frame = AudioFrame(
+        samples=_samples(),
+        sample_rate=np.int64(16_000),
+        captured_ns=np.int64(100),
+        sequence=np.int64(3),
+    )
+
+    assert frame.duration_ms == 20.0
+
+
+@pytest.mark.parametrize(
+    "timestamps",
+    [
+        {"speech_started_ns": 0.5, "last_voice_ns": 1, "endpoint_detected_ns": 2},
+        {"speech_started_ns": 0, "last_voice_ns": 0.5, "endpoint_detected_ns": 1},
+        {"speech_started_ns": 0, "last_voice_ns": 0, "endpoint_detected_ns": 0.5},
+    ],
+)
+def test_speech_segment_rejects_fractional_timestamps(
+    timestamps: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        SpeechSegment(turn_id="turn-a", samples=_samples(), sample_rate=16_000, **timestamps)
+
+
+@pytest.mark.parametrize(
     "factory",
     [
         lambda: SpeechSegment(" ", _samples(), 16_000, 0, 0, 0),
@@ -129,5 +181,21 @@ def test_logical_events_reject_blank_turn_ids(factory: object) -> None:
     ],
 )
 def test_event_results_reject_negative_timestamps(factory: object) -> None:
+    with pytest.raises(ValueError):
+        factory()
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        lambda: Transcript("turn-a", "hello", "en", 0.9, float("nan")),
+        lambda: TextDelta("turn-a", "hello", float("nan")),
+        lambda: AudioBuffer("turn-a", _samples(), 16_000, float("nan")),
+        lambda: Transcript("turn-a", "hello", "en", 0.9, 1.5),
+        lambda: TextDelta("turn-a", "hello", 1.5),
+        lambda: AudioBuffer("turn-a", _samples(), 16_000, 1.5),
+    ],
+)
+def test_event_results_reject_non_integer_timestamps(factory: object) -> None:
     with pytest.raises(ValueError):
         factory()

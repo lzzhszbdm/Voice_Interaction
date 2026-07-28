@@ -6,6 +6,7 @@ audio arrays must not be mutated by either their producer or consumer.
 """
 
 from dataclasses import dataclass
+from numbers import Integral
 from uuid import uuid4
 
 import numpy as np
@@ -13,6 +14,17 @@ from numpy.typing import NDArray
 
 
 FloatAudio = NDArray[np.float32]
+
+
+def _validate_integer(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError(f"{name} must be an integer")
+
+
+def _validate_positive_integer(value: object, name: str) -> None:
+    _validate_integer(value, name)
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
 
 
 def _validate_audio(samples: FloatAudio, sample_rate: int) -> None:
@@ -24,8 +36,7 @@ def _validate_audio(samples: FloatAudio, sample_rate: int) -> None:
         raise ValueError("samples must be one-dimensional")
     if not np.isfinite(samples).all():
         raise ValueError("samples must contain only finite values")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
+    _validate_positive_integer(sample_rate, "sample_rate")
 
 
 def _validate_turn_id(turn_id: str) -> None:
@@ -33,7 +44,8 @@ def _validate_turn_id(turn_id: str) -> None:
         raise ValueError("turn_id must be nonblank")
 
 
-def _validate_timestamp(timestamp_ns: int, name: str) -> None:
+def _validate_timestamp(timestamp_ns: object, name: str) -> None:
+    _validate_integer(timestamp_ns, name)
     if timestamp_ns < 0:
         raise ValueError(f"{name} must be non-negative")
 
@@ -55,8 +67,7 @@ class AudioFrame:
     def __post_init__(self) -> None:
         _validate_audio(self.samples, self.sample_rate)
         _validate_timestamp(self.captured_ns, "captured_ns")
-        if self.sequence < 0:
-            raise ValueError("sequence must be non-negative")
+        _validate_timestamp(self.sequence, "sequence")
 
     @property
     def duration_ms(self) -> float:
