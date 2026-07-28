@@ -7,6 +7,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError
 from types import ModuleType
 
 import pytest
@@ -147,6 +148,56 @@ def test_jsonl_sink_preserves_valid_json_lines_under_threaded_writes(
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert len(records) == 40
     assert {record["turn_id"] for record in records} == {f"turn-{index}" for index in range(40)}
+
+
+def test_jsonl_sinks_share_a_path_lock_for_concurrent_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "turns.jsonl"
+    first_sink = JsonlMetricsSink(path)
+    second_sink = JsonlMetricsSink(path.resolve())
+    write_barrier = Barrier(2)
+    original_open = Path.open
+
+    class InterleavingBinaryStream:
+        def __init__(self, stream: object) -> None:
+            self.stream = stream
+
+        def __enter__(self) -> "InterleavingBinaryStream":
+            self.stream.__enter__()
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.stream.__exit__(*args)
+
+        def write(self, data: bytes) -> int:
+            midpoint = len(data) // 2
+            self.stream.write(data[:midpoint])
+            self.stream.flush()
+            try:
+                write_barrier.wait(timeout=0.1)
+            except BrokenBarrierError:
+                pass
+            self.stream.write(data[midpoint:])
+            return len(data)
+
+    def open_with_interleaving(path_value: Path, *args: object, **kwargs: object) -> object:
+        return InterleavingBinaryStream(original_open(path_value, *args, **kwargs))
+
+    with monkeypatch.context() as context:
+        context.setattr(Path, "open", open_with_interleaving)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(first_sink.write, TurnMetrics(turn_id="turn-first")),
+                executor.submit(second_sink.write, TurnMetrics(turn_id="turn-second")),
+            ]
+            for future in futures:
+                future.result()
+
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 2
+    assert {record["turn_id"] for record in records} == {"turn-first", "turn-second"}
 
 
 def test_summary_filters_to_finite_nonnegative_successful_latencies() -> None:

@@ -9,6 +9,20 @@ from pathlib import Path
 from threading import Lock
 
 
+_PATH_LOCKS: dict[Path, Lock] = {}
+_PATH_LOCKS_GUARD = Lock()
+
+
+def _lock_for_path(path: Path) -> Lock:
+    """Return the single-process lock shared by all sinks for *path*."""
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(path)
+        if lock is None:
+            lock = Lock()
+            _PATH_LOCKS[path] = lock
+        return lock
+
+
 def _validate_timestamp(timestamp_ns: object, name: str) -> int:
     """Return a monotonic-clock timestamp after validating its representation."""
     if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, Integral):
@@ -80,9 +94,9 @@ class JsonlMetricsSink:
     """Thread-safe, single-process JSONL appender for non-audio turn metrics."""
 
     def __init__(self, path: Path) -> None:
-        self.path = Path(path)
+        self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = Lock()
+        self._lock = _lock_for_path(self.path)
 
     def write(self, metrics: TurnMetrics) -> None:
         """Atomically append one JSON line within this process.
