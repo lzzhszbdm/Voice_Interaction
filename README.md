@@ -34,4 +34,21 @@ notepad .env
 .\scripts\download_piper_zh.ps1
 ```
 
+## Run the MVP
+
+Copy the example environment file, then set `VOICE_LLM_API_KEY` in `.env`.
+The configured Faster Whisper model and Piper model files must already be
+available locally before running a turn.
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+voice-mvp --list-devices
+voice-mvp --turns 1
+```
+
+`voice-mvp --list-devices` prints the available input/output devices as JSON
+and does not require an LLM key. `voice-mvp --turns 1` listens until WebRTC VAD
+finds one completed speech segment, then runs ASR, LLM, TTS, and playback.
+
 模型文件、`.env`、日志和虚拟环境均为本地运行产物，不应提交到版本控制中。
