@@ -266,8 +266,10 @@ ErrorEvent
 
 ### 8.1 事件要求
 
-- 每个事件必须带单调时钟时间戳。
+- 原始连续采集帧 `AudioFrame` 是尚未归属交互轮次的传输记录：它必须带 `captured_ns`，但在 `SpeechStart` 前可以没有 `turn_id`。
+- 从 `SpeechSegment` 起，每个逻辑事件必须同时带唯一、非空的 `turn_id` 和由生产者传入的单调时钟时间戳；不得由事件对象自行读取 wall clock。
 - 每轮交互必须有唯一 `turn_id`。
+- 音频事件只接受一维、单声道、有限值的 `float32` NumPy 数组；事件发布后，生产者与消费者均不得修改 `samples` 的底层数组。
 - 多人场景必须有 `room_id`、`conversation_id` 和可选 `user_id`。
 - 所有异步结果进入下游前必须检查 `turn_id` 是否仍然有效。
 - 旧轮次产生的迟到 ASR、LLM 或 TTS 数据不得污染新轮次。

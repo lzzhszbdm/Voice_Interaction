@@ -16,6 +16,19 @@
 
 本计划不实现：完整 streaming Zipformer、流式 Piper/CosyVoice、声纹、diarization、受话对象判断、AEC、barge-in、ROS 2、视觉融合或端到端 Speech-to-Speech。它们应在本计划验收后各自进入独立计划。
 
+## Event Contract Amendment
+
+在 Task 3 的代码质量审查中，发现初始事件样板无法满足 `Agent.md` 的跨轮取消与可观测性约束。以下契约覆盖本计划中所有较早的事件代码片段和后续 Provider/Pipeline 调用：
+
+- `AudioFrame` 是尚未归属轮次的原始采集记录，必须含 `captured_ns`，不要求 `turn_id`。
+- `SpeechSegment` 必须含 `turn_id`；它是每轮交互的第一个逻辑事件。
+- `Transcript` 必须含 `turn_id` 和 `completed_ns`。
+- `TextDelta` 必须含 `turn_id` 和 `received_ns`。
+- `AudioBuffer` 必须含 `turn_id` 和 `generated_ns`。
+- 以上时间均由生产者以单调纳秒时钟传入；数据类绝不自行读取时间。
+- 所有音频数组必须是有限、一维单声道 `numpy.float32` 数组，采样率必须大于零；事件发布后禁止修改数组底层数据，但事件层不得为深冻结而复制音频。
+- 任何 ASR、LLM、TTS Provider 的结果构造和 Pipeline 测试都必须按此修订后的字段传递 `turn_id` 和时间戳。
+
 ## File Map
 
 ```text
