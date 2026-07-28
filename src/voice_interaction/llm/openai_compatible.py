@@ -27,12 +27,18 @@ class OpenAICompatibleLLM:
         self._model = model
         self._system_prompt = system_prompt
         self._clock = clock
+        self._owns_client = client is None
         self._client = client if client is not None else AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             timeout=timeout_seconds,
             max_retries=1,
         )
+
+    async def aclose(self) -> None:
+        """Close the OpenAI client when this provider created it."""
+        if self._owns_client:
+            await self._client.close()
 
     async def stream_reply(
         self,

@@ -5,6 +5,40 @@ from types import SimpleNamespace
 import pytest
 
 
+async def test_aclose_closes_the_client_created_by_the_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.llm import openai_compatible
+
+    FakeAsyncOpenAI.constructed.clear()
+    FakeAsyncOpenAI.instances.clear()
+    FakeAsyncOpenAI.completions = FakeCompletions(FakeStream([]))
+    monkeypatch.setattr(openai_compatible, "AsyncOpenAI", FakeAsyncOpenAI)
+    provider = openai_compatible.OpenAICompatibleLLM(
+        model="fast-model",
+        system_prompt="Reply briefly.",
+    )
+
+    await provider.aclose()
+
+    assert FakeAsyncOpenAI.instances[0].close_calls == 1
+
+
+async def test_aclose_does_not_close_an_injected_client() -> None:
+    from voice_interaction.llm.openai_compatible import OpenAICompatibleLLM
+
+    injected_client = SimpleNamespace(close_calls=0)
+    provider = OpenAICompatibleLLM(
+        model="fast-model",
+        system_prompt="Reply briefly.",
+        client=injected_client,
+    )
+
+    await provider.aclose()
+
+    assert injected_client.close_calls == 0
+
+
 class FakeStream:
     def __init__(self, contents: list[str | None]) -> None:
         self._items = iter(
@@ -43,11 +77,17 @@ class FakeCompletions:
 
 class FakeAsyncOpenAI:
     constructed: list[dict[str, object]] = []
+    instances: list[FakeAsyncOpenAI] = []
     completions: FakeCompletions
 
     def __init__(self, **kwargs: object) -> None:
         self.constructed.append(kwargs)
+        self.instances.append(self)
+        self.close_calls = 0
         self.chat = SimpleNamespace(completions=self.completions)
+
+    async def close(self) -> None:
+        self.close_calls += 1
 
 
 async def test_stream_reply_skips_empty_choices_and_yields_timed_text_deltas(
