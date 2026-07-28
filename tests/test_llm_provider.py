@@ -9,12 +9,15 @@ class FakeStream:
     def __init__(self, contents: list[str | None]) -> None:
         self._items = iter(
             [
-                SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(delta=SimpleNamespace(content=content))
-                    ]
-                )
-                for content in contents
+                SimpleNamespace(choices=[]),
+                *[
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(delta=SimpleNamespace(content=content))
+                        ]
+                    )
+                    for content in contents
+                ],
             ]
         )
 
@@ -47,7 +50,7 @@ class FakeAsyncOpenAI:
         self.chat = SimpleNamespace(completions=self.completions)
 
 
-async def test_stream_reply_builds_streaming_request_and_yields_timed_text_deltas(
+async def test_stream_reply_skips_empty_choices_and_yields_timed_text_deltas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from voice_interaction.llm import openai_compatible
