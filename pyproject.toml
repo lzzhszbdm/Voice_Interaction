@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voice-interaction-mvp"
+version = "0.1.0"
+description = "Measurable cascaded voice interaction MVP for robot research"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "faster-whisper==1.2.1",
+  "numpy==2.5.1",
+  "openai==2.49.0",
+  "piper-tts==1.6.0",
+  "pydantic-settings==2.14.2",
+  "sounddevice==0.5.5",
+  "soundfile==0.14.0",
+  "webrtcvad-wheels==2.0.14",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.1.1",
+  "pytest-asyncio==1.4.0",
+]
+
+[project.scripts]
+voice-mvp = "voice_interaction.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-ra"
