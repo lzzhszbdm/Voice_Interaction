@@ -32,6 +32,11 @@ class FasterWhisperAsr:
 
     async def transcribe(self, speech: SpeechSegment) -> Transcript:
         """Recognize ``speech`` without blocking the event loop."""
+        if speech.sample_rate != 16_000:
+            raise ValueError(
+                "FasterWhisperAsr requires 16 kHz audio; "
+                f"received {speech.sample_rate} Hz."
+            )
         return await asyncio.to_thread(self._transcribe_sync, speech)
 
     def _transcribe_sync(self, speech: SpeechSegment) -> Transcript:

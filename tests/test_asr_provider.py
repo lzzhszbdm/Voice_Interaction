@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from voice_interaction.events import SpeechSegment
 
@@ -61,6 +62,34 @@ async def test_constructor_defers_model_loading_until_transcription(
     await provider.transcribe(_speech())
 
     assert constructed == [("small", {"device": "cuda", "compute_type": "float16"})]
+
+
+async def test_transcribe_rejects_non_16khz_audio_before_model_loading(
+    monkeypatch: object,
+) -> None:
+    from voice_interaction.asr import faster_whisper_provider
+
+    constructed: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        faster_whisper_provider,
+        "WhisperModel",
+        lambda *args, **kwargs: constructed.append(args),
+    )
+    speech = SpeechSegment(
+        turn_id="turn-asr-48khz",
+        samples=np.array([0.25, -0.5], dtype=np.float32),
+        sample_rate=48_000,
+        speech_started_ns=100,
+        last_voice_ns=200,
+        endpoint_detected_ns=300,
+    )
+
+    provider = faster_whisper_provider.FasterWhisperAsr()
+
+    with pytest.raises(ValueError, match="16 kHz"):
+        await provider.transcribe(speech)
+
+    assert constructed == []
 
 
 async def test_transcribe_forwards_config_and_returns_clean_transcript(
