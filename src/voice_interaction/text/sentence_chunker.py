@@ -9,6 +9,10 @@ class SentenceChunker:
     Completed sentences are emitted as soon as a sentence terminator arrives.
     Text that grows past ``max_chars`` is split at the nearest natural boundary
     before that limit, or at the limit when no such boundary exists.
+
+    ``max_chars`` is a target for text splitting.  A terminal punctuation group
+    may make its final text-containing chunk longer when splitting it would
+    otherwise emit punctuation by itself.
     """
 
     _MIN_CHARS = 12
@@ -68,7 +72,7 @@ class SentenceChunker:
         return None
 
     def _split_index(self) -> int:
-        """Return a non-zero split point no later than ``max_chars``."""
+        """Return a non-zero split point, preserving terminal punctuation groups."""
         if self._buffer[self._max_chars] in self._SENTENCE_TERMINATORS:
             group_start = self._max_chars
             while (
@@ -77,10 +81,16 @@ class SentenceChunker:
             ):
                 group_start -= 1
 
+            if group_start == 1:
+                group_end = self._max_chars + 1
+                while (
+                    group_end < len(self._buffer)
+                    and self._buffer[group_end] in self._SENTENCE_TERMINATORS
+                ):
+                    group_end += 1
+                return group_end
             if group_start > 1:
                 return group_start - 1
-            if group_start == 1:
-                return 1
 
         for index in range(self._max_chars - 1, -1, -1):
             if (

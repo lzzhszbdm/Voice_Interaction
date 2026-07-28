@@ -75,6 +75,17 @@ def test_push_keeps_terminal_punctuation_groups_with_text(
     assert "".join(chunks) == text
 
 
+def test_push_keeps_an_extreme_terminal_punctuation_group_with_its_text() -> None:
+    text = "a" + "!" * 12
+    chunker = SentenceChunker(max_chars=12)
+
+    chunks = chunker.push(text)
+
+    assert chunks == [text]
+    assert all(chunk.strip("!") for chunk in chunks)
+    assert "".join([*chunks, *chunker.flush()]) == text
+
+
 def test_push_does_not_emit_leading_whitespace_as_a_chunk() -> None:
     text = "  abcdefghijklmn"
     chunker = SentenceChunker(max_chars=12)
