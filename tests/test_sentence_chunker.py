@@ -61,6 +61,20 @@ def test_push_keeps_a_boundary_terminator_with_text(terminator: str) -> None:
     assert "".join(chunks) == text
 
 
+@pytest.mark.parametrize("terminator_group", ["?!", "？！", "。\n", "!\n?"])
+def test_push_keeps_terminal_punctuation_groups_with_text(
+    terminator_group: str,
+) -> None:
+    text = f"abcdefghijk{terminator_group}"
+    chunker = SentenceChunker(max_chars=12)
+
+    chunks = chunker.push(text)
+
+    assert chunks == ["abcdefghij", f"k{terminator_group}"]
+    assert all(chunk and len(chunk) <= 12 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
 def test_push_does_not_emit_leading_whitespace_as_a_chunk() -> None:
     text = "  abcdefghijklmn"
     chunker = SentenceChunker(max_chars=12)

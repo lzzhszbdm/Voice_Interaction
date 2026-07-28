@@ -58,15 +58,29 @@ class SentenceChunker:
     def _next_sentence_end(self) -> int | None:
         for index, character in enumerate(self._buffer):
             if character in self._SENTENCE_TERMINATORS:
-                return index + 1
+                end = index + 1
+                while (
+                    end < len(self._buffer)
+                    and self._buffer[end] in self._SENTENCE_TERMINATORS
+                ):
+                    end += 1
+                return end
         return None
 
     def _split_index(self) -> int:
         """Return a non-zero split point no later than ``max_chars``."""
         if self._buffer[self._max_chars] in self._SENTENCE_TERMINATORS:
-            for index in range(self._max_chars - 1, -1, -1):
-                if index and not self._buffer[index].isspace():
-                    return index
+            group_start = self._max_chars
+            while (
+                group_start > 0
+                and self._buffer[group_start - 1] in self._SENTENCE_TERMINATORS
+            ):
+                group_start -= 1
+
+            if group_start > 1:
+                return group_start - 1
+            if group_start == 1:
+                return 1
 
         for index in range(self._max_chars - 1, -1, -1):
             if (
