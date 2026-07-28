@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from voice_interaction.events import AudioBuffer, SpeechSegment, TextDelta, Transcript
+from voice_interaction.metrics import JsonlMetricsSink
+
+
+class FakeClock:
+    def __init__(self, *timestamps_ns: int) -> None:
+        self._timestamps = iter(timestamps_ns)
+
+    def __call__(self) -> int:
+        return next(self._timestamps)
+
+
+class FakeAsr:
+    def __init__(self, transcript: Transcript) -> None:
+        self.transcript = transcript
+        self.calls: list[SpeechSegment] = []
+
+    async def transcribe(self, speech: SpeechSegment) -> Transcript:
+        self.calls.append(speech)
+        return self.transcript
+
+
+class FakeLlm:
+    def __init__(self, deltas: list[TextDelta]) -> None:
+        self.deltas = deltas
+        self.calls: list[tuple[str, str]] = []
+
+    async def _stream(self) -> AsyncIterator[TextDelta]:
+        for delta in self.deltas:
+            yield delta
+
+    def stream_reply(self, turn_id: str, user_text: str) -> AsyncIterator[TextDelta]:
+        self.calls.append((turn_id, user_text))
+        return self._stream()
+
+
+class FakeTts:
+    def __init__(self, *, fail: Exception | None = None) -> None:
+        self.fail = fail
+        self.calls: list[tuple[str, str]] = []
+
+    async def synthesize(self, turn_id: str, text: str) -> AudioBuffer:
+        self.calls.append((turn_id, text))
+        if self.fail is not None:
+            raise self.fail
+        return AudioBuffer(
+            turn_id=turn_id,
+            samples=np.array([0.25], dtype=np.float32),
+            sample_rate=22_050,
+            generated_ns=0,
+        )
+
+
+class FakePlayback:
+    def __init__(self) -> None:
+        self.calls: list[AudioBuffer] = []
+
+    async def play(self, audio: AudioBuffer) -> None:
+        self.calls.append(audio)
+
+
+def _speech() -> SpeechSegment:
+    return SpeechSegment(
+        turn_id="turn-1",
+        samples=np.array([0.1, -0.2], dtype=np.float32),
+        sample_rate=16_000,
+        speech_started_ns=10,
+        last_voice_ns=20,
+        endpoint_detected_ns=30,
+    )
+
+
+async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    transcript = Transcript("turn-1", "What happened?", "en", 0.99, completed_ns=80)
+    asr = FakeAsr(transcript)
+    llm = FakeLlm(
+        [
+            TextDelta("turn-1", "Hello", received_ns=0),
+            TextDelta("turn-1", ".", received_ns=0),
+            TextDelta("turn-1", " World!", received_ns=0),
+        ]
+    )
+    tts = FakeTts()
+    playback = FakePlayback()
+    metrics_path = tmp_path / "turns.jsonl"
+    pipeline = VoicePipeline(
+        asr=asr,
+        llm=llm,
+        tts=tts,
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(metrics_path),
+        clock=FakeClock(101, 102, 103, 104, 105),
+    )
+
+    speech = _speech()
+    metrics = await pipeline.process_turn(speech)
+
+    assert len(asr.calls) == 1
+    assert asr.calls[0] is speech
+    assert llm.calls == [("turn-1", "What happened?")]
+    assert tts.calls == [("turn-1", "Hello."), ("turn-1", " World!")]
+    assert [audio.turn_id for audio in playback.calls] == ["turn-1", "turn-1"]
+    assert metrics.transcript == "What happened?"
+    assert metrics.reply_text == "Hello. World!"
+    assert metrics.error is None
+    assert metrics.timestamps_ns == {
+        "speech_started_ns": 10,
+        "last_voice_ns": 20,
+        "endpoint_detected_ns": 30,
+        "asr_final_ns": 101,
+        "llm_request_ns": 102,
+        "llm_first_token_ns": 103,
+        "tts_first_chunk_ns": 104,
+        "playback_started_ns": 105,
+    }
+    assert json.loads(metrics_path.read_text(encoding="utf-8")) == metrics.as_record()
+
+
+async def test_process_turn_records_error_before_reraising_provider_failure(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    metrics_path = tmp_path / "turns.jsonl"
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=FakeLlm([TextDelta("turn-1", "Reply.", received_ns=0)]),
+        tts=FakeTts(fail=RuntimeError("piper unavailable")),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(metrics_path),
+        clock=FakeClock(101, 102, 103),
+    )
+
+    with pytest.raises(RuntimeError, match="piper unavailable"):
+        await pipeline.process_turn(_speech())
+
+    record = json.loads(metrics_path.read_text(encoding="utf-8"))
+    assert record["turn_id"] == "turn-1"
+    assert record["transcript"] == "Hello"
+    assert record["reply_text"] == "Reply."
+    assert record["error"] == "RuntimeError: piper unavailable"
+
+
+async def test_process_turn_rejects_provider_results_for_another_turn(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    metrics_path = tmp_path / "turns.jsonl"
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("other-turn", "Hello", "en", 0.99, completed_ns=80)),
+        llm=FakeLlm([]),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(metrics_path),
+        clock=FakeClock(101),
+    )
+
+    with pytest.raises(ValueError, match="ASR transcript turn_id .* does not match speech turn_id"):
+        await pipeline.process_turn(_speech())
+
+    record = json.loads(metrics_path.read_text(encoding="utf-8"))
+    assert record["error"] == "ValueError: ASR transcript turn_id 'other-turn' does not match speech turn_id 'turn-1'"
