@@ -154,6 +154,35 @@ async def test_process_turn_records_error_before_reraising_provider_failure(
     assert record["error"] == "RuntimeError: piper unavailable"
 
 
+async def test_process_turn_rejects_empty_asr_transcript_before_downstream_stages(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    metrics_path = tmp_path / "turns.jsonl"
+    llm = FakeLlm([TextDelta("turn-1", "Reply.", received_ns=0)])
+    tts = FakeTts()
+    playback = FakePlayback()
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", " \t\n", "en", 0.99, completed_ns=80)),
+        llm=llm,
+        tts=tts,
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(metrics_path),
+        clock=FakeClock(101, 102, 103, 104, 105),
+    )
+
+    with pytest.raises(RuntimeError, match="ASR returned empty transcript"):
+        await pipeline.process_turn(_speech())
+
+    assert llm.calls == []
+    assert tts.calls == []
+    assert playback.calls == []
+    record = json.loads(metrics_path.read_text(encoding="utf-8"))
+    assert record["turn_id"] == "turn-1"
+    assert record["error"] == "RuntimeError: ASR returned empty transcript"
+
+
 async def test_process_turn_rejects_provider_results_for_another_turn(
     tmp_path: Path,
 ) -> None:

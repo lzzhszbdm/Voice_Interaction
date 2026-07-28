@@ -50,6 +50,8 @@ class VoicePipeline:
             self._require_matching_turn_id(
                 "ASR transcript", transcript.turn_id, speech.turn_id
             )
+            if not transcript.text.strip():
+                raise RuntimeError("ASR returned empty transcript")
             metrics.transcript = transcript.text
             metrics.mark("asr_final_ns", self._clock())
 
