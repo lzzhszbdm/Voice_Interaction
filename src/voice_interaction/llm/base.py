@@ -1,0 +1,13 @@
+"""Interfaces shared by language-model providers."""
+
+from collections.abc import AsyncIterator
+from typing import Protocol
+
+from voice_interaction.events import TextDelta
+
+
+class LlmProvider(Protocol):
+    """Stream reply text associated with a single interaction turn."""
+
+    def stream_reply(self, turn_id: str, user_text: str) -> AsyncIterator[TextDelta]:
+        """Yield incremental reply text for ``turn_id``."""
