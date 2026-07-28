@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import numpy as np
+import pytest
 
 from voice_interaction.events import AudioFrame, SpeechSegment
 from voice_interaction.vad.webrtc_endpoint import EndpointDetector
@@ -78,3 +79,32 @@ def test_listen_for_segment_processes_fake_capture_with_fake_vad() -> None:
     assert speech.endpoint_detected_ns == 120
     assert vad.frames == [speech_frame, silence_frame]
     assert capture.closed is True
+
+
+def test_run_turns_closes_llm_when_endpoint_setup_fails(monkeypatch) -> None:
+    import voice_interaction.cli as cli
+
+    class FakeLlm:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        async def aclose(self) -> None:
+            self.close_calls += 1
+
+    llm = FakeLlm()
+
+    monkeypatch.setattr(
+        cli,
+        "build_pipeline",
+        lambda settings: (object(), object(), llm),
+    )
+
+    def endpoint_setup_fails(settings: object) -> object:
+        raise RuntimeError("endpoint initialization failed")
+
+    monkeypatch.setattr(cli, "build_endpoint_detector", endpoint_setup_fails)
+
+    with pytest.raises(RuntimeError, match="endpoint initialization failed"):
+        asyncio.run(cli.run_turns(object(), 1))
+
+    assert llm.close_calls == 1

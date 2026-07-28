@@ -129,8 +129,8 @@ def _turn_summary(metrics: TurnMetrics) -> dict[str, object]:
 async def run_turns(settings: Settings, turns: int) -> None:
     """Capture and process the requested number of completed voice turns."""
     capture, pipeline, llm = build_pipeline(settings)
-    endpoint_detector = build_endpoint_detector(settings)
     try:
+        endpoint_detector = build_endpoint_detector(settings)
         for _ in range(turns):
             speech = await listen_for_segment(capture, endpoint_detector)
             metrics = await pipeline.process_turn(speech)
