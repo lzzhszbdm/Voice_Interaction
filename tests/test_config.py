@@ -17,6 +17,8 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.vad_end_silence_ms == 300
     assert settings.asr_device == "cpu"
     assert settings.asr_compute_type == "int8"
+    assert settings.asr_download_root == Path("models/faster-whisper")
+    assert settings.hf_home == Path("models/huggingface")
     assert settings.frame_samples == 320
 
 

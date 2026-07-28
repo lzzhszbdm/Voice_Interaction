@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import os
+from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
@@ -21,12 +23,16 @@ class FasterWhisperAsr:
         device: str = "cpu",
         compute_type: str = "int8",
         language: str | None = "zh",
+        download_root: Path = Path("models/faster-whisper"),
+        hf_home: Path = Path("models/huggingface"),
         clock: Callable[[], int] = monotonic_ns,
     ) -> None:
         self._model_name = model_name
         self._device = device
         self._compute_type = compute_type
         self._language = language
+        self._download_root = download_root
+        self._hf_home = hf_home
         self._clock = clock
         self._model: Any | None = None
 
@@ -59,9 +65,13 @@ class FasterWhisperAsr:
 
     def _get_model(self) -> Any:
         if self._model is None:
+            self._download_root.mkdir(parents=True, exist_ok=True)
+            self._hf_home.mkdir(parents=True, exist_ok=True)
+            os.environ.setdefault("HF_HOME", str(self._hf_home))
             self._model = WhisperModel(
                 self._model_name,
                 device=self._device,
                 compute_type=self._compute_type,
+                download_root=str(self._download_root),
             )
         return self._model

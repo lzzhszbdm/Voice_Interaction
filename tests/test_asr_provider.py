@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -40,6 +43,7 @@ def _speech() -> SpeechSegment:
 
 async def test_constructor_defers_model_loading_until_transcription(
     monkeypatch: object,
+    tmp_path: Path,
 ) -> None:
     from voice_interaction.asr import faster_whisper_provider
 
@@ -55,13 +59,84 @@ async def test_constructor_defers_model_loading_until_transcription(
         model_name="small",
         device="cuda",
         compute_type="float16",
+        download_root=tmp_path / "faster-whisper",
+        hf_home=tmp_path / "huggingface",
     )
 
     assert constructed == []
 
     await provider.transcribe(_speech())
 
-    assert constructed == [("small", {"device": "cuda", "compute_type": "float16"})]
+    assert constructed == [
+        (
+            "small",
+            {
+                "device": "cuda",
+                "compute_type": "float16",
+                "download_root": str(tmp_path / "faster-whisper"),
+            },
+        )
+    ]
+
+
+async def test_model_loading_uses_configured_workspace_caches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.asr import faster_whisper_provider
+
+    constructed: list[tuple[str, dict[str, object]]] = []
+    model = FakeModel()
+    download_root = tmp_path / "models" / "faster-whisper"
+    hf_home = tmp_path / "models" / "huggingface"
+    monkeypatch.delenv("HF_HOME", raising=False)
+
+    def fake_whisper_model(model_name: str, **kwargs: object) -> FakeModel:
+        constructed.append((model_name, kwargs))
+        return model
+
+    monkeypatch.setattr(faster_whisper_provider, "WhisperModel", fake_whisper_model)
+    provider = faster_whisper_provider.FasterWhisperAsr(
+        download_root=download_root,
+        hf_home=hf_home,
+    )
+
+    await provider.transcribe(_speech())
+
+    assert download_root.is_dir()
+    assert hf_home.is_dir()
+    assert os.environ["HF_HOME"] == str(hf_home)
+    assert constructed == [
+        (
+            "base",
+            {
+                "device": "cpu",
+                "compute_type": "int8",
+                "download_root": str(download_root),
+            },
+        )
+    ]
+
+
+async def test_model_loading_preserves_an_explicit_hf_home(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.asr import faster_whisper_provider
+
+    configured_hf_home = tmp_path / "models" / "huggingface"
+    monkeypatch.setenv("HF_HOME", r"D:\\existing-huggingface-cache")
+    monkeypatch.setattr(
+        faster_whisper_provider,
+        "WhisperModel",
+        lambda *args, **kwargs: FakeModel(),
+    )
+    provider = faster_whisper_provider.FasterWhisperAsr(hf_home=configured_hf_home)
+
+    await provider.transcribe(_speech())
+
+    assert configured_hf_home.is_dir()
+    assert os.environ["HF_HOME"] == r"D:\\existing-huggingface-cache"
 
 
 async def test_transcribe_rejects_non_16khz_audio_before_model_loading(

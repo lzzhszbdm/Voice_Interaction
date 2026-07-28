@@ -10,3 +10,5 @@ build/
 logs/
 models/piper/*.onnx
 models/piper/*.onnx.json
+models/faster-whisper/
+models/huggingface/

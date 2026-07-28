@@ -78,6 +78,8 @@ def build_pipeline(
         device=settings.asr_device,
         compute_type=settings.asr_compute_type,
         language=settings.asr_language,
+        download_root=settings.asr_download_root,
+        hf_home=settings.hf_home,
     )
     llm = OpenAICompatibleLLM(
         model=settings.llm_model,

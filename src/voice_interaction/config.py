@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     asr_device: str = "cpu"
     asr_compute_type: str = "int8"
     asr_language: str | None = "zh"
+    asr_download_root: Path = Path("models/faster-whisper")
+    hf_home: Path = Path("models/huggingface")
 
     llm_api_key: str
     llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"

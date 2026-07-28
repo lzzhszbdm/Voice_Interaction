@@ -37,8 +37,11 @@ notepad .env
 ## Run the MVP
 
 Copy the example environment file, then set `VOICE_LLM_API_KEY` in `.env`.
-The configured Faster Whisper model and Piper model files must already be
-available locally before running a turn.
+On the first turn, faster-whisper downloads the configured ASR model to
+`models/faster-whisper`; Hugging Face metadata and cache files are stored in
+`models/huggingface`. Both paths can be changed with
+`VOICE_ASR_DOWNLOAD_ROOT` and `VOICE_HF_HOME`. If `HF_HOME` is already set in
+the shell, the application preserves that explicit setting.
 
 ```powershell
 Copy-Item .env.example .env
