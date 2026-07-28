@@ -9,9 +9,14 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
-from faster_whisper import WhisperModel
-
 from voice_interaction.events import SpeechSegment, Transcript
+
+
+def _import_whisper_model() -> Callable[..., Any]:
+    """Import faster-whisper only after its Hugging Face cache is configured."""
+    from faster_whisper import WhisperModel
+
+    return WhisperModel
 
 
 class FasterWhisperAsr:
@@ -68,7 +73,8 @@ class FasterWhisperAsr:
             self._download_root.mkdir(parents=True, exist_ok=True)
             self._hf_home.mkdir(parents=True, exist_ok=True)
             os.environ.setdefault("HF_HOME", str(self._hf_home))
-            self._model = WhisperModel(
+            whisper_model = _import_whisper_model()
+            self._model = whisper_model(
                 self._model_name,
                 device=self._device,
                 compute_type=self._compute_type,

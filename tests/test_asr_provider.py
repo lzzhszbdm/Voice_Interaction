@@ -54,7 +54,11 @@ async def test_constructor_defers_model_loading_until_transcription(
         constructed.append((model_name, kwargs))
         return model
 
-    monkeypatch.setattr(faster_whisper_provider, "WhisperModel", fake_whisper_model)
+    monkeypatch.setattr(
+        faster_whisper_provider,
+        "_import_whisper_model",
+        lambda: fake_whisper_model,
+    )
     provider = faster_whisper_provider.FasterWhisperAsr(
         model_name="small",
         device="cuda",
@@ -86,6 +90,7 @@ async def test_model_loading_uses_configured_workspace_caches(
     from voice_interaction.asr import faster_whisper_provider
 
     constructed: list[tuple[str, dict[str, object]]] = []
+    import_observations: list[tuple[str | None, bool, bool]] = []
     model = FakeModel()
     download_root = tmp_path / "models" / "faster-whisper"
     hf_home = tmp_path / "models" / "huggingface"
@@ -95,7 +100,17 @@ async def test_model_loading_uses_configured_workspace_caches(
         constructed.append((model_name, kwargs))
         return model
 
-    monkeypatch.setattr(faster_whisper_provider, "WhisperModel", fake_whisper_model)
+    def fake_import_whisper_model() -> object:
+        import_observations.append(
+            (os.environ.get("HF_HOME"), download_root.is_dir(), hf_home.is_dir())
+        )
+        return fake_whisper_model
+
+    monkeypatch.setattr(
+        faster_whisper_provider,
+        "_import_whisper_model",
+        fake_import_whisper_model,
+    )
     provider = faster_whisper_provider.FasterWhisperAsr(
         download_root=download_root,
         hf_home=hf_home,
@@ -106,6 +121,7 @@ async def test_model_loading_uses_configured_workspace_caches(
     assert download_root.is_dir()
     assert hf_home.is_dir()
     assert os.environ["HF_HOME"] == str(hf_home)
+    assert import_observations == [(str(hf_home), True, True)]
     assert constructed == [
         (
             "base",
@@ -128,8 +144,8 @@ async def test_model_loading_preserves_an_explicit_hf_home(
     monkeypatch.setenv("HF_HOME", r"D:\\existing-huggingface-cache")
     monkeypatch.setattr(
         faster_whisper_provider,
-        "WhisperModel",
-        lambda *args, **kwargs: FakeModel(),
+        "_import_whisper_model",
+        lambda: lambda *args, **kwargs: FakeModel(),
     )
     provider = faster_whisper_provider.FasterWhisperAsr(hf_home=configured_hf_home)
 
@@ -147,8 +163,8 @@ async def test_transcribe_rejects_non_16khz_audio_before_model_loading(
     constructed: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         faster_whisper_provider,
-        "WhisperModel",
-        lambda *args, **kwargs: constructed.append(args),
+        "_import_whisper_model",
+        lambda: lambda *args, **kwargs: constructed.append(args),
     )
     speech = SpeechSegment(
         turn_id="turn-asr-48khz",
@@ -175,8 +191,8 @@ async def test_transcribe_forwards_config_and_returns_clean_transcript(
     model = FakeModel()
     monkeypatch.setattr(
         faster_whisper_provider,
-        "WhisperModel",
-        lambda *args, **kwargs: model,
+        "_import_whisper_model",
+        lambda: lambda *args, **kwargs: model,
     )
     speech = _speech()
     provider = faster_whisper_provider.FasterWhisperAsr(
