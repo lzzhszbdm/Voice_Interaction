@@ -267,7 +267,7 @@ def test_run_turns_reports_processing_failure_and_continues(monkeypatch, capsys)
         async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
             self.calls += 1
             if self.calls == 1:
-                raise RuntimeError("Piper synthesis failed")
+                raise ValueError("cloud request failed")
             return TurnMetrics(turn_id=speech.turn_id)
 
     pipeline = FakePipeline()

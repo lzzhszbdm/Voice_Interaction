@@ -178,7 +178,7 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
             print("识别和回复中...")
             try:
                 metrics = await pipeline.process_turn(speech)
-            except RuntimeError as error:
+            except Exception as error:
                 if str(error) == "ASR returned empty transcript":
                     print("本轮没有识别到清晰语音，请再说一次。")
                 else:
