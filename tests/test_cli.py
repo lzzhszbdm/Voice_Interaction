@@ -188,9 +188,49 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
     asyncio.run(cli.run_turns(object(), 1))
 
     assert capsys.readouterr().out == (
+        "请说话...\n"
+        "识别和回复中...\n"
         "用户: 你好\n"
         "助手: 你好！\n"
         "耗时（毫秒）：VAD 收尾 1.000 ms | ASR 1.000 ms | "
         "LLM 首 token 1.000 ms | 首 TTS 1.000 ms | "
         "播放交接 1.000 ms | 说完→首声 6.000 ms\n"
+    )
+
+
+def test_run_turns_reports_empty_asr_transcript_without_traceback(monkeypatch, capsys) -> None:
+    import voice_interaction.cli as cli
+
+    class FakeLlm:
+        async def aclose(self) -> None:
+            pass
+
+    class FakePipeline:
+        async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
+            raise RuntimeError("ASR returned empty transcript")
+
+    async def listen_for_segment(capture: object, endpoint: object) -> SpeechSegment:
+        return SpeechSegment(
+            turn_id="turn-1",
+            samples=np.zeros(1, dtype=np.float32),
+            sample_rate=16_000,
+            speech_started_ns=0,
+            last_voice_ns=0,
+            endpoint_detected_ns=0,
+        )
+
+    monkeypatch.setattr(
+        cli,
+        "build_pipeline",
+        lambda settings, **kwargs: (object(), FakePipeline(), FakeLlm()),
+    )
+    monkeypatch.setattr(cli, "build_endpoint_detector", lambda settings: object())
+    monkeypatch.setattr(cli, "listen_for_segment", listen_for_segment)
+
+    asyncio.run(cli.run_turns(object(), 1))
+
+    assert capsys.readouterr().out == (
+        "请说话...\n"
+        "识别和回复中...\n"
+        "本轮没有识别到清晰语音，请再说一次。\n"
     )

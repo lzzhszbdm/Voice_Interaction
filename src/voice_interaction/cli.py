@@ -177,8 +177,16 @@ async def run_turns(settings: Settings, turns: int) -> None:
         endpoint_detector = build_endpoint_detector(settings)
         for _ in range(turns):
             reply_started = False
+            print("请说话...")
             speech = await listen_for_segment(capture, endpoint_detector)
-            metrics = await pipeline.process_turn(speech)
+            print("识别和回复中...")
+            try:
+                metrics = await pipeline.process_turn(speech)
+            except RuntimeError as error:
+                if str(error) != "ASR returned empty transcript":
+                    raise
+                print("本轮没有识别到清晰语音，请再说一次。")
+                continue
             print()
             print(_turn_summary(metrics))
     finally:
