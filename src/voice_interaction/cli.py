@@ -156,10 +156,16 @@ def _turn_summary(metrics: TurnMetrics) -> str:
 
 async def run_turns(settings: Settings, turns: int) -> None:
     """Capture and process the requested number of completed voice turns."""
+    reply_started = False
+
     def on_transcript(transcript: Transcript) -> None:
         print(f"用户: {transcript.text}")
 
     def on_reply_delta(delta: TextDelta) -> None:
+        nonlocal reply_started
+        if not reply_started:
+            print("助手: ", end="", flush=True)
+            reply_started = True
         print(delta.text, end="", flush=True)
 
     capture, pipeline, llm = build_pipeline(
@@ -170,6 +176,7 @@ async def run_turns(settings: Settings, turns: int) -> None:
     try:
         endpoint_detector = build_endpoint_detector(settings)
         for _ in range(turns):
+            reply_started = False
             speech = await listen_for_segment(capture, endpoint_detector)
             metrics = await pipeline.process_turn(speech)
             print()

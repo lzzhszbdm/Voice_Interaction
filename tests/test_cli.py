@@ -189,7 +189,7 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
 
     assert capsys.readouterr().out == (
         "用户: 你好\n"
-        "你好！\n"
+        "助手: 你好！\n"
         "耗时（毫秒）：VAD 收尾 1.000 ms | ASR 1.000 ms | "
         "LLM 首 token 1.000 ms | 首 TTS 1.000 ms | "
         "播放交接 1.000 ms | 说完→首声 6.000 ms\n"
