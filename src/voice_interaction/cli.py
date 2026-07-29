@@ -6,12 +6,12 @@ import argparse
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Callable
 
 from voice_interaction.asr import FasterWhisperAsr
 from voice_interaction.audio import MicrophoneCapture, Playback, list_devices
 from voice_interaction.config import Settings
-from voice_interaction.events import AudioFrame, SpeechSegment
+from voice_interaction.events import AudioFrame, SpeechSegment, TextDelta, Transcript
 from voice_interaction.llm import LlmProvider, OpenAICompatibleLLM
 from voice_interaction.metrics import JsonlMetricsSink, TurnMetrics
 from voice_interaction.orchestration import VoicePipeline
@@ -71,6 +71,9 @@ async def listen_for_segment(
 
 def build_pipeline(
     settings: Settings,
+    *,
+    on_transcript: Callable[[Transcript], None] | None = None,
+    on_reply_delta: Callable[[TextDelta], None] | None = None,
 ) -> tuple[MicrophoneCapture, VoicePipeline, LlmProvider]:
     """Create the real local adapters used for every requested interaction turn."""
     asr = FasterWhisperAsr(
@@ -100,6 +103,8 @@ def build_pipeline(
         tts=tts,
         playback=playback,
         metrics_sink=JsonlMetricsSink(settings.metrics_path),
+        on_transcript=on_transcript,
+        on_reply_delta=on_reply_delta,
     )
     capture = MicrophoneCapture(
         sample_rate=settings.sample_rate,
@@ -119,24 +124,56 @@ def build_endpoint_detector(settings: Settings) -> EndpointDetector:
     )
 
 
-def _turn_summary(metrics: TurnMetrics) -> dict[str, object]:
-    return {
-        "turn_id": metrics.turn_id,
-        "asr": metrics.transcript,
-        "llm": metrics.reply_text,
-        "eou_to_first_audio_ms": metrics.eou_to_first_audio_ms,
-    }
+def _turn_latencies(metrics: TurnMetrics) -> tuple[float | None, ...]:
+    return (
+        metrics.elapsed_ms("last_voice_ns", "endpoint_detected_ns"),
+        metrics.elapsed_ms("endpoint_detected_ns", "asr_final_ns"),
+        metrics.elapsed_ms("llm_request_ns", "llm_first_token_ns"),
+        metrics.elapsed_ms("llm_first_token_ns", "tts_first_chunk_ns"),
+        metrics.elapsed_ms("tts_first_chunk_ns", "playback_started_ns"),
+        metrics.elapsed_ms("last_voice_ns", "playback_started_ns"),
+    )
+
+
+def _format_latency(milliseconds: float | None) -> str:
+    return "n/a" if milliseconds is None else f"{milliseconds:.3f}"
+
+
+def _turn_summary(metrics: TurnMetrics) -> str:
+    vad, asr, llm_first_token, first_tts, playback_handoff, first_audio = (
+        _turn_latencies(metrics)
+    )
+    return (
+        "耗时（毫秒）："
+        f"VAD 收尾 {_format_latency(vad)} ms | "
+        f"ASR {_format_latency(asr)} ms | "
+        f"LLM 首 token {_format_latency(llm_first_token)} ms | "
+        f"首 TTS {_format_latency(first_tts)} ms | "
+        f"播放交接 {_format_latency(playback_handoff)} ms | "
+        f"说完→首声 {_format_latency(first_audio)} ms"
+    )
 
 
 async def run_turns(settings: Settings, turns: int) -> None:
     """Capture and process the requested number of completed voice turns."""
-    capture, pipeline, llm = build_pipeline(settings)
+    def on_transcript(transcript: Transcript) -> None:
+        print(f"用户: {transcript.text}")
+
+    def on_reply_delta(delta: TextDelta) -> None:
+        print(delta.text, end="", flush=True)
+
+    capture, pipeline, llm = build_pipeline(
+        settings,
+        on_transcript=on_transcript,
+        on_reply_delta=on_reply_delta,
+    )
     try:
         endpoint_detector = build_endpoint_detector(settings)
         for _ in range(turns):
             speech = await listen_for_segment(capture, endpoint_detector)
             metrics = await pipeline.process_turn(speech)
-            print(json.dumps(_turn_summary(metrics), ensure_ascii=False))
+            print()
+            print(_turn_summary(metrics))
     finally:
         await llm.aclose()
 

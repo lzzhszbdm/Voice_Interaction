@@ -30,6 +30,8 @@ class VoicePipeline:
         playback: object,
         metrics_sink: JsonlMetricsSink,
         clock: Callable[[], int] = monotonic_ns,
+        on_transcript: Callable[[Transcript], None] | None = None,
+        on_reply_delta: Callable[[TextDelta], None] | None = None,
     ) -> None:
         self._asr = asr
         self._llm = llm
@@ -37,6 +39,8 @@ class VoicePipeline:
         self._playback = playback
         self._metrics_sink = metrics_sink
         self._clock = clock
+        self._on_transcript = on_transcript
+        self._on_reply_delta = on_reply_delta
 
     async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
         """Process ``speech`` and persist one metrics record, even on failure."""
@@ -54,6 +58,8 @@ class VoicePipeline:
                 raise RuntimeError("ASR returned empty transcript")
             metrics.transcript = transcript.text
             metrics.mark("asr_final_ns", self._clock())
+            if self._on_transcript is not None:
+                self._on_transcript(transcript)
 
             chunker = SentenceChunker()
             metrics.mark("llm_request_ns", self._clock())
@@ -66,6 +72,8 @@ class VoicePipeline:
                 if delta.text and not received_first_token:
                     metrics.mark("llm_first_token_ns", self._clock())
                     received_first_token = True
+                if self._on_reply_delta is not None:
+                    self._on_reply_delta(delta)
                 metrics.reply_text += delta.text
                 for sentence in chunker.push(delta.text):
                     received_first_audio, started_playback = await self._speak_sentence(

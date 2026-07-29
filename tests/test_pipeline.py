@@ -129,6 +129,35 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
     assert json.loads(metrics_path.read_text(encoding="utf-8")) == metrics.as_record()
 
 
+async def test_process_turn_notifies_transcript_and_reply_delta_callbacks(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    transcript = Transcript("turn-1", "What happened?", "en", 0.99, completed_ns=80)
+    deltas = [
+        TextDelta("turn-1", "Hello", received_ns=0),
+        TextDelta("turn-1", ".", received_ns=0),
+    ]
+    received_transcripts: list[Transcript] = []
+    received_deltas: list[TextDelta] = []
+    pipeline = VoicePipeline(
+        asr=FakeAsr(transcript),
+        llm=FakeLlm(deltas),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        clock=FakeClock(101, 102, 103, 104, 105),
+        on_transcript=received_transcripts.append,
+        on_reply_delta=received_deltas.append,
+    )
+
+    await pipeline.process_turn(_speech())
+
+    assert received_transcripts == [transcript]
+    assert received_deltas == deltas
+
+
 async def test_process_turn_records_error_before_reraising_provider_failure(
     tmp_path: Path,
 ) -> None:
@@ -189,6 +218,7 @@ async def test_process_turn_rejects_provider_results_for_another_turn(
     from voice_interaction.orchestration.pipeline import VoicePipeline
 
     metrics_path = tmp_path / "turns.jsonl"
+    received_transcripts: list[Transcript] = []
     pipeline = VoicePipeline(
         asr=FakeAsr(Transcript("other-turn", "Hello", "en", 0.99, completed_ns=80)),
         llm=FakeLlm([]),
@@ -196,6 +226,7 @@ async def test_process_turn_rejects_provider_results_for_another_turn(
         playback=FakePlayback(),
         metrics_sink=JsonlMetricsSink(metrics_path),
         clock=FakeClock(101),
+        on_transcript=received_transcripts.append,
     )
 
     with pytest.raises(ValueError, match="ASR transcript turn_id .* does not match speech turn_id"):
@@ -203,3 +234,4 @@ async def test_process_turn_rejects_provider_results_for_another_turn(
 
     record = json.loads(metrics_path.read_text(encoding="utf-8"))
     assert record["error"] == "ValueError: ASR transcript turn_id 'other-turn' does not match speech turn_id 'turn-1'"
+    assert received_transcripts == []

@@ -4,7 +4,8 @@ import json
 import numpy as np
 import pytest
 
-from voice_interaction.events import AudioFrame, SpeechSegment
+from voice_interaction.events import AudioFrame, SpeechSegment, TextDelta, Transcript
+from voice_interaction.metrics import TurnMetrics
 from voice_interaction.vad.webrtc_endpoint import EndpointDetector
 
 
@@ -96,7 +97,7 @@ def test_run_turns_closes_llm_when_endpoint_setup_fails(monkeypatch) -> None:
     monkeypatch.setattr(
         cli,
         "build_pipeline",
-        lambda settings: (object(), object(), llm),
+        lambda settings, **kwargs: (object(), object(), llm),
     )
 
     def endpoint_setup_fails(settings: object) -> object:
@@ -108,3 +109,88 @@ def test_run_turns_closes_llm_when_endpoint_setup_fails(monkeypatch) -> None:
         asyncio.run(cli.run_turns(object(), 1))
 
     assert llm.close_calls == 1
+
+
+def test_turn_summary_formats_required_latencies_and_missing_values() -> None:
+    import voice_interaction.cli as cli
+
+    metrics = TurnMetrics(
+        turn_id="turn-1",
+        timestamps_ns={
+            "last_voice_ns": 1_000_000,
+            "endpoint_detected_ns": 2_500_000,
+            "asr_final_ns": 5_000_000,
+            "llm_request_ns": 6_000_000,
+            "llm_first_token_ns": 10_500_000,
+            "tts_first_chunk_ns": 12_000_000,
+            "playback_started_ns": 13_250_000,
+        },
+    )
+
+    assert cli._turn_summary(metrics) == (
+        "耗时（毫秒）：VAD 收尾 1.500 ms | ASR 2.500 ms | "
+        "LLM 首 token 4.500 ms | 首 TTS 1.500 ms | "
+        "播放交接 1.250 ms | 说完→首声 12.250 ms"
+    )
+    assert "VAD 收尾 n/a ms" in cli._turn_summary(TurnMetrics(turn_id="turn-2"))
+
+
+def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, capsys) -> None:
+    import voice_interaction.cli as cli
+
+    class FakeLlm:
+        async def aclose(self) -> None:
+            pass
+
+    class FakePipeline:
+        def __init__(self, on_transcript, on_reply_delta) -> None:
+            self._on_transcript = on_transcript
+            self._on_reply_delta = on_reply_delta
+
+        async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
+            self._on_transcript(Transcript("turn-1", "你好", "zh", 0.99, 0))
+            self._on_reply_delta(TextDelta("turn-1", "你", 0))
+            self._on_reply_delta(TextDelta("turn-1", "好！", 0))
+            return TurnMetrics(
+                turn_id="turn-1",
+                timestamps_ns={
+                    "last_voice_ns": 0,
+                    "endpoint_detected_ns": 1_000_000,
+                    "asr_final_ns": 2_000_000,
+                    "llm_request_ns": 3_000_000,
+                    "llm_first_token_ns": 4_000_000,
+                    "tts_first_chunk_ns": 5_000_000,
+                    "playback_started_ns": 6_000_000,
+                },
+            )
+
+    def build_pipeline(settings: object, **kwargs: object) -> tuple[object, object, FakeLlm]:
+        return (
+            object(),
+            FakePipeline(kwargs["on_transcript"], kwargs["on_reply_delta"]),
+            FakeLlm(),
+        )
+
+    async def listen_for_segment(capture: object, endpoint: object) -> SpeechSegment:
+        return SpeechSegment(
+            turn_id="turn-1",
+            samples=np.zeros(1, dtype=np.float32),
+            sample_rate=16_000,
+            speech_started_ns=0,
+            last_voice_ns=0,
+            endpoint_detected_ns=0,
+        )
+
+    monkeypatch.setattr(cli, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(cli, "build_endpoint_detector", lambda settings: object())
+    monkeypatch.setattr(cli, "listen_for_segment", listen_for_segment)
+
+    asyncio.run(cli.run_turns(object(), 1))
+
+    assert capsys.readouterr().out == (
+        "用户: 你好\n"
+        "你好！\n"
+        "耗时（毫秒）：VAD 收尾 1.000 ms | ASR 1.000 ms | "
+        "LLM 首 token 1.000 ms | 首 TTS 1.000 ms | "
+        "播放交接 1.000 ms | 说完→首声 6.000 ms\n"
+    )
