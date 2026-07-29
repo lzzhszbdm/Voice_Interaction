@@ -11,6 +11,15 @@ from openai import AsyncOpenAI
 from voice_interaction.events import TextDelta
 
 
+def _without_unicode_surrogates(text: str) -> str:
+    """Drop malformed surrogate code points from an upstream text stream."""
+    return "".join(
+        character
+        for character in text
+        if not 0xD800 <= ord(character) <= 0xDFFF
+    )
+
+
 class OpenAICompatibleLLM:
     """Adapt OpenAI-compatible streaming chat completions to ``TextDelta`` events."""
 
@@ -59,6 +68,8 @@ class OpenAICompatibleLLM:
             if not chunk.choices:
                 continue
             content = chunk.choices[0].delta.content
+            if content:
+                content = _without_unicode_surrogates(content)
             if content:
                 yield TextDelta(
                     turn_id=turn_id,

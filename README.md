@@ -6,7 +6,7 @@
 麦克风 → VAD → 本地 ASR → 云端流式 LLM → 本地 TTS → 扬声器
 ```
 
-当前仓库处于项目骨架阶段：这里的配置和说明为后续组件接入预留接口，**不表示 Piper 模型或下载脚本已经实现或已经下载**。
+当前实现包含 WebRTC VAD、faster-whisper 本地 ASR、OpenAI-compatible 云端 LLM、Piper 中文 TTS 和真实音频设备 I/O。
 
 ## Windows 环境准备
 
@@ -28,11 +28,8 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-当后续任务提供并实现下载脚本后，可使用下面的命令准备中文 Piper 模型：
-
-```powershell
-.\scripts\download_piper_zh.ps1
-```
+Piper 中文模型放在 `models/piper`。faster-whisper 会在首次 ASR 时将模型下载到
+`models/faster-whisper`；Hugging Face 元数据与缓存放在 `models/huggingface`。
 
 ## Run the MVP
 
@@ -47,11 +44,13 @@ the shell, the application preserves that explicit setting.
 Copy-Item .env.example .env
 notepad .env
 voice-mvp --list-devices
-voice-mvp --turns 1
+voice-mvp
 ```
 
 `voice-mvp --list-devices` prints the available input/output devices as JSON
-and does not require an LLM key. `voice-mvp --turns 1` listens until WebRTC VAD
-finds one completed speech segment, then runs ASR, LLM, TTS, and playback.
+and does not require an LLM key. `voice-mvp` starts a continuous dialogue and
+only stops after `Ctrl+C`. Use `voice-mvp --turns 1` for a single-turn smoke
+test. Each turn listens until WebRTC VAD finds one completed speech segment,
+then runs ASR, LLM, TTS, and playback.
 
 模型文件、`.env`、日志和虚拟环境均为本地运行产物，不应提交到版本控制中。

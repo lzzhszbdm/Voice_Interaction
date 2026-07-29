@@ -1,12 +1,8 @@
-from voice_interaction.cli import main
+from voice_interaction.cli import build_parser, main
 
 
-def test_scaffold_cli_prints_readiness_message(capsys) -> None:
-    assert main([]) == 0
-    assert capsys.readouterr().out == (
-        "Voice Interaction MVP scaffold is ready. "
-        "Runtime commands will be added in subsequent implementation tasks.\n"
-    )
+def test_cli_uses_no_turn_limit_for_continuous_dialogue() -> None:
+    assert build_parser().parse_args([]).turns is None
 
 
 def test_scaffold_cli_prints_project_version(capsys) -> None:

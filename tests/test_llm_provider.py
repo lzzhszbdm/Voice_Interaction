@@ -137,3 +137,22 @@ async def test_stream_reply_skips_empty_choices_and_yields_timed_text_deltas(
         ("turn-42", "好", 200),
     ]
     assert "".join(delta.text for delta in deltas) == "你好"
+
+
+async def test_stream_reply_removes_invalid_unicode_surrogates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.llm import openai_compatible
+
+    FakeAsyncOpenAI.constructed.clear()
+    FakeAsyncOpenAI.completions = FakeCompletions(FakeStream(["好\udc81嘞！"]))
+    monkeypatch.setattr(openai_compatible, "AsyncOpenAI", FakeAsyncOpenAI)
+    provider = openai_compatible.OpenAICompatibleLLM(
+        model="fast-model",
+        system_prompt="Reply briefly.",
+        clock=iter([100]).__next__,
+    )
+
+    deltas = [delta async for delta in provider.stream_reply("turn-42", "Hello")]
+
+    assert [(delta.text, delta.received_ns) for delta in deltas] == [("好嘞！", 100)]

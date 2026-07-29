@@ -234,3 +234,63 @@ def test_run_turns_reports_empty_asr_transcript_without_traceback(monkeypatch, c
         "识别和回复中...\n"
         "本轮没有识别到清晰语音，请再说一次。\n"
     )
+
+
+def test_main_without_turn_limit_starts_a_continuous_dialogue(monkeypatch) -> None:
+    import voice_interaction.cli as cli
+
+    settings = object()
+    calls: list[tuple[object, int | None]] = []
+
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+
+    async def run_turns(received_settings: object, turns: int | None) -> None:
+        calls.append((received_settings, turns))
+
+    monkeypatch.setattr(cli, "run_turns", run_turns)
+
+    assert cli.main([]) == 0
+    assert calls == [(settings, None)]
+
+
+def test_run_turns_reports_processing_failure_and_continues(monkeypatch, capsys) -> None:
+    import voice_interaction.cli as cli
+
+    class FakeLlm:
+        async def aclose(self) -> None:
+            pass
+
+    class FakePipeline:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Piper synthesis failed")
+            return TurnMetrics(turn_id=speech.turn_id)
+
+    pipeline = FakePipeline()
+    monkeypatch.setattr(
+        cli,
+        "build_pipeline",
+        lambda settings, **kwargs: (object(), pipeline, FakeLlm()),
+    )
+    monkeypatch.setattr(cli, "build_endpoint_detector", lambda settings: object())
+
+    async def listen_for_segment(capture: object, endpoint: object) -> SpeechSegment:
+        return SpeechSegment(
+            turn_id="turn-1",
+            samples=np.zeros(1, dtype=np.float32),
+            sample_rate=16_000,
+            speech_started_ns=0,
+            last_voice_ns=0,
+            endpoint_detected_ns=0,
+        )
+
+    monkeypatch.setattr(cli, "listen_for_segment", listen_for_segment)
+
+    asyncio.run(cli.run_turns(object(), 2))
+
+    assert pipeline.calls == 2
+    assert "本轮处理失败，已记录到日志，请再说一次。" in capsys.readouterr().out

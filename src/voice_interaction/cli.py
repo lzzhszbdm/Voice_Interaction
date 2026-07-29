@@ -20,12 +20,6 @@ from voice_interaction.vad.webrtc_endpoint import EndpointDetector, WebRtcVad
 
 
 _VERSION = "0.1.0"
-_READY_MESSAGE = (
-    "Voice Interaction MVP scaffold is ready. "
-    "Runtime commands will be added in subsequent implementation tasks."
-)
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser without loading runtime configuration."""
     parser = argparse.ArgumentParser(
@@ -45,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--turns",
         type=int,
         metavar="N",
-        help="Capture and process exactly N completed speech turns.",
+        help="Capture and process at most N turns; omit for continuous dialogue.",
     )
     return parser
 
@@ -154,8 +148,8 @@ def _turn_summary(metrics: TurnMetrics) -> str:
     )
 
 
-async def run_turns(settings: Settings, turns: int) -> None:
-    """Capture and process the requested number of completed voice turns."""
+async def run_turns(settings: Settings, turns: int | None) -> None:
+    """Capture and process turns until the optional limit is reached."""
     reply_started = False
 
     def on_transcript(transcript: Transcript) -> None:
@@ -175,7 +169,9 @@ async def run_turns(settings: Settings, turns: int) -> None:
     )
     try:
         endpoint_detector = build_endpoint_detector(settings)
-        for _ in range(turns):
+        completed = 0
+        while turns is None or completed < turns:
+            completed += 1
             reply_started = False
             print("请说话...")
             speech = await listen_for_segment(capture, endpoint_detector)
@@ -183,9 +179,10 @@ async def run_turns(settings: Settings, turns: int) -> None:
             try:
                 metrics = await pipeline.process_turn(speech)
             except RuntimeError as error:
-                if str(error) != "ASR returned empty transcript":
-                    raise
-                print("本轮没有识别到清晰语音，请再说一次。")
+                if str(error) == "ASR returned empty transcript":
+                    print("本轮没有识别到清晰语音，请再说一次。")
+                else:
+                    print("本轮处理失败，已记录到日志，请再说一次。")
                 continue
             print()
             print(_turn_summary(metrics))
@@ -204,13 +201,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_devices:
         print(json.dumps(list_devices(), ensure_ascii=False))
         return 0
-    if args.turns is None:
-        print(_READY_MESSAGE)
-        return 0
-    if args.turns < 1:
+    if args.turns is not None and args.turns < 1:
         parser.error("--turns must be at least 1")
 
-    asyncio.run(run_turns(Settings(), args.turns))
+    try:
+        asyncio.run(run_turns(Settings(), args.turns))
+    except KeyboardInterrupt:
+        print("\n已停止对话。")
     return 0
 
 
