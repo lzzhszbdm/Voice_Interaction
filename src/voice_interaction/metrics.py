@@ -80,13 +80,39 @@ class TurnMetrics:
 
     @property
     def eou_to_first_audio_ms(self) -> float | None:
-        """Return EOU-to-first-audible-playback latency in milliseconds."""
+        """Return the best available EOU-to-playback-start latency."""
+        if "playback_device_started_ns" in self.timestamps_ns:
+            return self.elapsed_ms("last_voice_ns", "playback_device_started_ns")
         return self.elapsed_ms("last_voice_ns", "playback_started_ns")
+
+    @property
+    def tts_request_to_first_audio_ms(self) -> float | None:
+        """Return TTS request-to-first-available-audio latency."""
+        return self.elapsed_ms("tts_request_started_ns", "tts_first_audio_ns")
+
+    @property
+    def tts_request_to_complete_ms(self) -> float | None:
+        """Return TTS request-to-complete latency."""
+        return self.elapsed_ms("tts_request_started_ns", "tts_completed_ns")
+
+    @property
+    def eou_to_playback_queue_ms(self) -> float | None:
+        """Return EOU-to-first-playback-queue-write latency."""
+        return self.elapsed_ms("last_voice_ns", "playback_queue_first_write_ns")
+
+    @property
+    def eou_to_playback_device_ms(self) -> float | None:
+        """Return EOU-to-first-device-callback latency."""
+        return self.elapsed_ms("last_voice_ns", "playback_device_started_ns")
 
     def as_record(self) -> dict[str, object]:
         """Return the JSON-safe per-turn record written to metrics logs."""
         record = asdict(self)
         record["eou_to_first_audio_ms"] = self.eou_to_first_audio_ms
+        record["tts_request_to_first_audio_ms"] = self.tts_request_to_first_audio_ms
+        record["tts_request_to_complete_ms"] = self.tts_request_to_complete_ms
+        record["eou_to_playback_queue_ms"] = self.eou_to_playback_queue_ms
+        record["eou_to_playback_device_ms"] = self.eou_to_playback_device_ms
         return record
 
 

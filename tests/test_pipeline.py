@@ -102,7 +102,7 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
         tts=tts,
         playback=playback,
         metrics_sink=JsonlMetricsSink(metrics_path),
-        clock=FakeClock(101, 102, 103, 104, 105),
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
     )
 
     speech = _speech()
@@ -123,10 +123,36 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
         "asr_final_ns": 101,
         "llm_request_ns": 102,
         "llm_first_token_ns": 103,
-        "tts_first_chunk_ns": 104,
-        "playback_started_ns": 105,
+        "tts_request_started_ns": 104,
+        "tts_first_audio_ns": 105,
+        "tts_first_chunk_ns": 105,
+        "tts_completed_ns": 105,
+        "playback_queue_first_write_ns": 106,
+        "playback_started_ns": 106,
     }
     assert json.loads(metrics_path.read_text(encoding="utf-8")) == metrics.as_record()
+
+
+async def test_process_turn_records_tts_request_and_audio_boundaries(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=FakeLlm([TextDelta("turn-1", "Reply.", received_ns=0)]),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
+    )
+
+    metrics = await pipeline.process_turn(_speech())
+
+    assert metrics.timestamps_ns["tts_request_started_ns"] == 104
+    assert metrics.timestamps_ns["tts_first_audio_ns"] == 105
+    assert metrics.timestamps_ns["tts_completed_ns"] == 105
+    assert metrics.timestamps_ns["playback_queue_first_write_ns"] == 106
 
 
 async def test_process_turn_uses_configured_reply_chunk_limit(
@@ -167,7 +193,7 @@ async def test_process_turn_notifies_transcript_and_reply_delta_callbacks(
         tts=FakeTts(),
         playback=FakePlayback(),
         metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
-        clock=FakeClock(101, 102, 103, 104, 105),
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
         on_transcript=received_transcripts.append,
         on_reply_delta=received_deltas.append,
     )
@@ -190,7 +216,7 @@ async def test_process_turn_records_error_before_reraising_provider_failure(
         tts=FakeTts(fail=RuntimeError("piper unavailable")),
         playback=FakePlayback(),
         metrics_sink=JsonlMetricsSink(metrics_path),
-        clock=FakeClock(101, 102, 103),
+        clock=FakeClock(101, 102, 103, 104),
     )
 
     with pytest.raises(RuntimeError, match="piper unavailable"):

@@ -111,13 +111,20 @@ class VoicePipeline:
         received_first_audio: bool,
         started_playback: bool,
     ) -> tuple[bool, bool]:
+        if not received_first_audio:
+            metrics.mark("tts_request_started_ns", self._clock())
         audio = await self._tts.synthesize(turn_id, sentence)
         self._require_matching_turn_id("TTS audio", audio.turn_id, turn_id)
         if not received_first_audio:
-            metrics.mark("tts_first_chunk_ns", self._clock())
+            first_audio_ns = self._clock()
+            metrics.mark("tts_first_audio_ns", first_audio_ns)
+            metrics.mark("tts_first_chunk_ns", first_audio_ns)
+            metrics.mark("tts_completed_ns", first_audio_ns)
             received_first_audio = True
         if not started_playback:
-            metrics.mark("playback_started_ns", self._clock())
+            playback_started_ns = self._clock()
+            metrics.mark("playback_queue_first_write_ns", playback_started_ns)
+            metrics.mark("playback_started_ns", playback_started_ns)
             started_playback = True
         await self._play(audio)
         return received_first_audio, started_playback

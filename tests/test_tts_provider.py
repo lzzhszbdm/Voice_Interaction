@@ -386,6 +386,45 @@ async def test_cosyvoice_collects_streaming_pcm_and_returns_audio() -> None:
     )
 
 
+async def test_cosyvoice_stream_synthesize_yields_each_pcm_chunk_immediately() -> None:
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    first = np.array([0, 16_384], dtype="<i2").tobytes()
+    second = np.array([-16_384, 32_767], dtype="<i2").tobytes()
+    calls: list[dict[str, object]] = []
+
+    def fake_synthesizer(**kwargs: object):
+        calls.append(kwargs)
+        return iter(
+            [
+                FakeCosyVoiceResult(first),
+                FakeCosyVoiceResult(second),
+                FakeCosyVoiceResult(first + second, audio_url="https://example.invalid/audio"),
+            ]
+        )
+
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        synthesizer_factory=fake_synthesizer,
+        clock=lambda: 789,
+    )
+
+    chunks = [
+        chunk
+        async for chunk in provider.stream_synthesize("turn-cosy", "浣犲ソ")
+    ]
+
+    assert len(chunks) == 2
+    assert [chunk.turn_id for chunk in chunks] == ["turn-cosy", "turn-cosy"]
+    assert [chunk.generated_ns for chunk in chunks] == [789, 789]
+    np.testing.assert_allclose(chunks[0].samples, np.array([0.0, 0.5], dtype=np.float32))
+    np.testing.assert_allclose(
+        chunks[1].samples,
+        np.array([-0.5, 32_767 / 32_768], dtype=np.float32),
+    )
+    assert calls[0]["stream"] is True
+
+
 async def test_cosyvoice_rejects_blank_text_without_calling_service() -> None:
     from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
 

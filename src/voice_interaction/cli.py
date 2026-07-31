@@ -172,13 +172,23 @@ def build_endpoint_detector(settings: Settings) -> EndpointDetector:
 
 
 def _turn_latencies(metrics: TurnMetrics) -> tuple[float | None, ...]:
+    tts_first_audio = (
+        "tts_first_audio_ns"
+        if "tts_first_audio_ns" in metrics.timestamps_ns
+        else "tts_first_chunk_ns"
+    )
+    playback_queue_first_write = (
+        "playback_queue_first_write_ns"
+        if "playback_queue_first_write_ns" in metrics.timestamps_ns
+        else "playback_started_ns"
+    )
     return (
         metrics.elapsed_ms("last_voice_ns", "endpoint_detected_ns"),
         metrics.elapsed_ms("endpoint_detected_ns", "asr_final_ns"),
         metrics.elapsed_ms("llm_request_ns", "llm_first_token_ns"),
-        metrics.elapsed_ms("llm_first_token_ns", "tts_first_chunk_ns"),
-        metrics.elapsed_ms("tts_first_chunk_ns", "playback_started_ns"),
-        metrics.elapsed_ms("last_voice_ns", "playback_started_ns"),
+        metrics.elapsed_ms("llm_first_token_ns", tts_first_audio),
+        metrics.elapsed_ms(tts_first_audio, playback_queue_first_write),
+        metrics.eou_to_first_audio_ms,
     )
 
 

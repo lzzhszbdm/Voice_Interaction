@@ -39,6 +39,26 @@ def test_missing_elapsed_timestamp_returns_none() -> None:
     assert metrics.eou_to_first_audio_ms is None
 
 
+def test_records_distinct_tts_and_playback_first_audio_latencies() -> None:
+    metrics = TurnMetrics(turn_id="turn-1")
+    metrics.mark("last_voice_ns", 1_000_000_000)
+    metrics.mark("tts_request_started_ns", 1_100_000_000)
+    metrics.mark("tts_first_audio_ns", 1_350_000_000)
+    metrics.mark("tts_completed_ns", 1_800_000_000)
+    metrics.mark("playback_queue_first_write_ns", 1_360_000_000)
+    metrics.mark("playback_device_started_ns", 1_420_000_000)
+
+    assert metrics.tts_request_to_first_audio_ms == 250.0
+    assert metrics.tts_request_to_complete_ms == 700.0
+    assert metrics.eou_to_playback_queue_ms == 360.0
+    assert metrics.eou_to_playback_device_ms == 420.0
+    assert metrics.eou_to_first_audio_ms == 420.0
+
+    record = metrics.as_record()
+    assert record["tts_request_to_first_audio_ms"] == 250.0
+    assert record["eou_to_playback_device_ms"] == 420.0
+
+
 def test_reversed_elapsed_timestamps_are_rejected() -> None:
     metrics = TurnMetrics(turn_id="turn-1")
     metrics.mark("last_voice_ns", 2_000_000_000)
