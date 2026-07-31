@@ -4,11 +4,14 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.pytest-temp-*/
+.dashscope-inspect/
 *.egg-info/
 dist/
 build/
 logs/
 models/piper/*.onnx
 models/piper/*.onnx.json
+models/sherpa/
 models/faster-whisper/
 models/huggingface/

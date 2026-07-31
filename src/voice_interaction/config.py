@@ -23,13 +23,17 @@ class Settings(BaseSettings):
 
     vad_aggressiveness: int = Field(default=2, ge=0, le=3)
     vad_start_frames: int = Field(default=3, ge=1)
-    vad_end_silence_ms: int = Field(default=300, ge=100, le=1_500)
+    vad_end_silence_ms: int = Field(default=200, ge=100, le=1_500)
     vad_pre_roll_ms: int = Field(default=200, ge=0, le=1_000)
 
+    asr_provider: str = "dashscope"
+    asr_dashscope_api_key: str | None = None
+    asr_dashscope_model: str = "fun-asr-realtime"
     asr_model: str = "base"
     asr_device: str = "cpu"
     asr_compute_type: str = "int8"
     asr_language: str | None = "zh"
+    asr_workspace: str | None = None
     asr_download_root: Path = Path("models/faster-whisper")
     hf_home: Path = Path("models/huggingface")
 
@@ -42,9 +46,30 @@ class Settings(BaseSettings):
     piper_model: Path = Path("models/piper/zh_CN-huayan-medium.onnx")
     piper_config: Path = Path("models/piper/zh_CN-huayan-medium.onnx.json")
     piper_executable: str = "piper"
+    tts_provider: str = "cosyvoice"
+    tts_cosyvoice_api_key: str | None = None
+    tts_cosyvoice_model: str = "cosyvoice-v3-flash"
+    tts_cosyvoice_voice: str = "longxiaochun_v3"
+    tts_cosyvoice_sample_rate: int = Field(default=24_000, ge=8_000, le=48_000)
+    tts_cosyvoice_workspace: str | None = None
+    tts_sherpa_model: Path = Path(
+        "models/sherpa/vits-icefall-zh-aishell3/model.onnx"
+    )
+    tts_sherpa_tokens: Path = Path(
+        "models/sherpa/vits-icefall-zh-aishell3/tokens.txt"
+    )
+    tts_sherpa_lexicon: Path | None = Path(
+        "models/sherpa/vits-icefall-zh-aishell3/lexicon.txt"
+    )
+    tts_sherpa_data_dir: Path | None = None
+    tts_sherpa_num_threads: int = Field(default=2, ge=1, le=8)
+    tts_sherpa_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    tts_sherpa_speaker_id: int = Field(default=10, ge=0)
+    tts_edge_voice: str = "zh-CN-XiaoxiaoNeural"
+    tts_edge_speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
     metrics_path: Path = Path("logs/turns.jsonl")
-    max_reply_chunk_chars: int = Field(default=48, ge=12, le=120)
+    max_reply_chunk_chars: int = Field(default=16, ge=12, le=120)
 
     @field_validator("llm_api_key")
     @classmethod
@@ -62,6 +87,21 @@ class Settings(BaseSettings):
                 return None
             if stripped_value.isdigit():
                 return int(stripped_value)
+        return value
+
+    @field_validator(
+        "asr_workspace",
+        "asr_dashscope_api_key",
+        "tts_cosyvoice_api_key",
+        "tts_cosyvoice_workspace",
+        "tts_sherpa_lexicon",
+        "tts_sherpa_data_dir",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_text(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     @model_validator(mode="after")

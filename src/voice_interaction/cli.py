@@ -8,14 +8,19 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any, Callable
 
-from voice_interaction.asr import FasterWhisperAsr
+from voice_interaction.asr import DashScopeAsrProvider, FasterWhisperAsr
 from voice_interaction.audio import MicrophoneCapture, Playback, list_devices
 from voice_interaction.config import Settings
 from voice_interaction.events import AudioFrame, SpeechSegment, TextDelta, Transcript
 from voice_interaction.llm import LlmProvider, OpenAICompatibleLLM
 from voice_interaction.metrics import JsonlMetricsSink, TurnMetrics
 from voice_interaction.orchestration import VoicePipeline
-from voice_interaction.tts import PiperTts
+from voice_interaction.tts import (
+    DashScopeCosyVoiceTts,
+    EdgeTts,
+    PiperTts,
+    SherpaOnnxTts,
+)
 from voice_interaction.vad.webrtc_endpoint import EndpointDetector, WebRtcVad
 
 
@@ -70,14 +75,27 @@ def build_pipeline(
     on_reply_delta: Callable[[TextDelta], None] | None = None,
 ) -> tuple[MicrophoneCapture, VoicePipeline, LlmProvider]:
     """Create the real local adapters used for every requested interaction turn."""
-    asr = FasterWhisperAsr(
-        model_name=settings.asr_model,
-        device=settings.asr_device,
-        compute_type=settings.asr_compute_type,
-        language=settings.asr_language,
-        download_root=settings.asr_download_root,
-        hf_home=settings.hf_home,
-    )
+    if settings.asr_provider == "dashscope":
+        asr = DashScopeAsrProvider(
+            api_key=settings.asr_dashscope_api_key or settings.llm_api_key,
+            model=settings.asr_dashscope_model,
+            language_hints=[settings.asr_language] if settings.asr_language else None,
+            workspace=settings.asr_workspace,
+        )
+    elif settings.asr_provider == "faster_whisper":
+        asr = FasterWhisperAsr(
+            model_name=settings.asr_model,
+            device=settings.asr_device,
+            compute_type=settings.asr_compute_type,
+            language=settings.asr_language,
+            download_root=settings.asr_download_root,
+            hf_home=settings.hf_home,
+        )
+    else:
+        raise ValueError(
+            "Unsupported ASR provider: "
+            f"{settings.asr_provider!r}. Use 'dashscope' or 'faster_whisper'."
+        )
     llm = OpenAICompatibleLLM(
         model=settings.llm_model,
         system_prompt=settings.llm_system_prompt,
@@ -85,11 +103,45 @@ def build_pipeline(
         base_url=settings.llm_base_url,
         timeout_seconds=settings.llm_timeout_seconds,
     )
-    tts = PiperTts(
-        model_path=settings.piper_model,
-        config_path=settings.piper_config,
-        executable=settings.piper_executable,
-    )
+    if settings.tts_provider == "cosyvoice":
+        tts = DashScopeCosyVoiceTts(
+            api_key=(
+                settings.tts_cosyvoice_api_key
+                or settings.asr_dashscope_api_key
+                or settings.llm_api_key
+            ),
+            model=settings.tts_cosyvoice_model,
+            voice=settings.tts_cosyvoice_voice,
+            sample_rate=settings.tts_cosyvoice_sample_rate,
+            workspace=settings.tts_cosyvoice_workspace,
+        )
+    elif settings.tts_provider == "sherpa_onnx":
+        tts = SherpaOnnxTts(
+            model_path=settings.tts_sherpa_model,
+            tokens_path=settings.tts_sherpa_tokens,
+            lexicon_path=settings.tts_sherpa_lexicon,
+            data_dir=settings.tts_sherpa_data_dir,
+            num_threads=settings.tts_sherpa_num_threads,
+            speed=settings.tts_sherpa_speed,
+            speaker_id=settings.tts_sherpa_speaker_id,
+        )
+    elif settings.tts_provider == "edge_tts":
+        tts = EdgeTts(
+            voice=settings.tts_edge_voice,
+            speed=settings.tts_edge_speed,
+        )
+    elif settings.tts_provider == "piper":
+        tts = PiperTts(
+            model_path=settings.piper_model,
+            config_path=settings.piper_config,
+            executable=settings.piper_executable,
+        )
+    else:
+        raise ValueError(
+            "Unsupported TTS provider: "
+            f"{settings.tts_provider!r}. Use 'cosyvoice', 'sherpa_onnx', "
+            "'edge_tts', or 'piper'."
+        )
     playback = Playback(output_device=settings.output_device)
     pipeline = VoicePipeline(
         asr=asr,
@@ -97,6 +149,7 @@ def build_pipeline(
         tts=tts,
         playback=playback,
         metrics_sink=JsonlMetricsSink(settings.metrics_path),
+        max_reply_chunk_chars=settings.max_reply_chunk_chars,
         on_transcript=on_transcript,
         on_reply_delta=on_reply_delta,
     )

@@ -9,6 +9,14 @@ import pytest
 from voice_interaction.events import SpeechSegment
 
 
+def test_sensevoice_imports_recognition_from_dashscope_asr_module() -> None:
+    from dashscope.audio.asr.recognition import Recognition
+
+    from voice_interaction.asr.sensevoice_provider import _import_recognition
+
+    assert _import_recognition() is Recognition
+
+
 class FakeSegment:
     def __init__(self, text: str) -> None:
         self.text = text
@@ -219,3 +227,173 @@ async def test_transcribe_forwards_config_and_returns_clean_transcript(
     assert transcript.language == "zh"
     assert transcript.language_probability == 0.98
     assert transcript.completed_ns == 400
+
+
+class FakeRecognitionResponse:
+    status_code = 200
+    code = None
+    message = None
+
+    def get_sentence(self) -> list[dict[str, str]]:
+        return [{"text": "你好，机器人。"}]
+
+
+class FakeRecognition:
+    def __init__(self, calls: list[tuple[dict[str, object], bytes]], **kwargs: object) -> None:
+        self._calls = calls
+        self._kwargs = kwargs
+
+    def call(self, file_path: str) -> FakeRecognitionResponse:
+        self._calls.append((self._kwargs, Path(file_path).read_bytes()))
+        return FakeRecognitionResponse()
+
+
+async def test_sensevoice_transcribe_sends_wav_to_dashscope_and_returns_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.asr import sensevoice_provider
+
+    calls: list[tuple[dict[str, object], bytes]] = []
+
+    monkeypatch.setattr(
+        sensevoice_provider,
+        "_import_recognition",
+        lambda: lambda **kwargs: FakeRecognition(calls, **kwargs),
+    )
+    provider = sensevoice_provider.SenseVoiceAsr(
+        model_name="sensevoice-v1",
+        api_key="dashscope-key",
+        workspace="workspace-1",
+        language="zh",
+        clock=lambda: 456,
+    )
+
+    transcript = await provider.transcribe(_speech())
+
+    assert len(calls) == 1
+    recognition_kwargs, wav_bytes = calls[0]
+    assert recognition_kwargs == {
+        "model": "sensevoice-v1",
+        "callback": None,
+        "format": "wav",
+        "sample_rate": 16_000,
+        "workspace": "workspace-1",
+        "api_key": "dashscope-key",
+        "language_hints": ["zh"],
+    }
+    assert wav_bytes[:4] == b"RIFF"
+    assert transcript.turn_id == "turn-asr"
+    assert transcript.text == "你好，机器人。"
+    assert transcript.language == "zh"
+    assert transcript.language_probability is None
+    assert transcript.completed_ns == 456
+
+
+class FakeLowLatencyRecognitionResponse:
+    status_code = 200
+    code = None
+    message = None
+
+    def get_sentence(self) -> list[dict[str, str]]:
+        return [{"text": "<|Speech|>你好。<|/Speech|>"}]
+
+
+class FakeLowLatencyRecognition:
+    def __init__(self, calls: list[tuple[dict[str, object], bytes]], **kwargs: object) -> None:
+        self._calls = calls
+        self._kwargs = kwargs
+
+    def call(self, file_path: str) -> FakeLowLatencyRecognitionResponse:
+        self._calls.append((self._kwargs, Path(file_path).read_bytes()))
+        return FakeLowLatencyRecognitionResponse()
+
+
+async def test_dashscope_asr_uses_recognition_without_batch_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.asr.dashscope_asr_provider import DashScopeAsrProvider
+
+    calls: list[tuple[dict[str, object], bytes]] = []
+    provider = DashScopeAsrProvider(
+        api_key="dashscope-key",
+        model="sensevoice-v1",
+        language_hints=["zh"],
+        recognition_factory=lambda **kwargs: FakeLowLatencyRecognition(calls, **kwargs),
+        clock=lambda: 789,
+    )
+
+    transcript = await provider.transcribe(_speech())
+
+    assert len(calls) == 1
+    recognition_kwargs, wav_bytes = calls[0]
+    assert recognition_kwargs == {
+        "model": "sensevoice-v1",
+        "callback": None,
+        "format": "wav",
+        "sample_rate": 16_000,
+        "workspace": None,
+        "api_key": "dashscope-key",
+        "language_hints": ["zh"],
+    }
+    assert wav_bytes[:4] == b"RIFF"
+    assert transcript.text == "你好。"
+    assert transcript.completed_ns == 789
+
+
+async def test_sensevoice_empty_audio_returns_empty_transcript_without_loading_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.asr import sensevoice_provider
+
+    constructed = False
+
+    def fake_recognition(**_: object) -> object:
+        nonlocal constructed
+        constructed = True
+        return object()
+
+    monkeypatch.setattr(sensevoice_provider, "_import_recognition", lambda: fake_recognition)
+    provider = sensevoice_provider.SenseVoiceAsr(clock=lambda: 789)
+    speech = SpeechSegment(
+        turn_id="turn-empty",
+        samples=np.array([], dtype=np.float32),
+        sample_rate=16_000,
+        speech_started_ns=100,
+        last_voice_ns=200,
+        endpoint_detected_ns=300,
+    )
+
+    transcript = await provider.transcribe(speech)
+
+    assert constructed is False
+    assert transcript == transcript.__class__(
+        turn_id="turn-empty",
+        text="",
+        language="zh",
+        language_probability=None,
+        completed_ns=789,
+    )
+
+
+async def test_sensevoice_rejects_audio_without_16khz_before_loading_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.asr import sensevoice_provider
+
+    monkeypatch.setattr(
+        sensevoice_provider,
+        "_import_recognition",
+        lambda: pytest.fail("cloud recognizer must not be created"),
+    )
+    provider = sensevoice_provider.SenseVoiceAsr()
+    speech = SpeechSegment(
+        turn_id="turn-48khz",
+        samples=np.array([0.1], dtype=np.float32),
+        sample_rate=48_000,
+        speech_started_ns=100,
+        last_voice_ns=200,
+        endpoint_detected_ns=300,
+    )
+
+    with pytest.raises(ValueError, match="16 kHz"):
+        await provider.transcribe(speech)

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -294,3 +295,135 @@ def test_run_turns_reports_processing_failure_and_continues(monkeypatch, capsys)
 
     assert pipeline.calls == 2
     assert "本轮处理失败，已记录到日志，请再说一次。" in capsys.readouterr().out
+
+
+def test_build_pipeline_selects_configured_asr_and_tts_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    import voice_interaction.cli as cli
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class FakeProvider:
+        def __init__(self, **kwargs: object) -> None:
+            calls.append((self.__class__.__name__, kwargs))
+
+    class DashScope(FakeProvider):
+        pass
+
+    class FasterWhisper(FakeProvider):
+        pass
+
+    class EdgeTts(FakeProvider):
+        pass
+
+    class Piper(FakeProvider):
+        pass
+
+    class SherpaOnnx(FakeProvider):
+        pass
+
+    class CosyVoice(FakeProvider):
+        pass
+
+    monkeypatch.setattr(cli, "DashScopeAsrProvider", DashScope)
+    monkeypatch.setattr(cli, "FasterWhisperAsr", FasterWhisper)
+    monkeypatch.setattr(cli, "EdgeTts", EdgeTts)
+    monkeypatch.setattr(cli, "PiperTts", Piper)
+    monkeypatch.setattr(cli, "SherpaOnnxTts", SherpaOnnx)
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceTts", CosyVoice)
+    monkeypatch.setattr(cli, "OpenAICompatibleLLM", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "Playback", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "MicrophoneCapture", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
+
+    settings = cli.Settings(
+        llm_api_key="secret",
+        asr_provider="faster_whisper",
+        asr_model="base",
+        asr_device="cpu",
+        asr_compute_type="int8",
+        asr_language="zh",
+        asr_download_root=tmp_path / "faster-whisper",
+        hf_home=tmp_path / "huggingface",
+        tts_provider="piper",
+        piper_model=tmp_path / "zh.onnx",
+        piper_config=tmp_path / "zh.onnx.json",
+    )
+
+    _, pipeline, _ = cli.build_pipeline(settings)
+
+    assert pipeline["asr"].__class__ is FasterWhisper
+    assert pipeline["tts"].__class__ is Piper
+    assert pipeline["max_reply_chunk_chars"] == 16
+    assert calls == [
+        (
+            "FasterWhisper",
+            {
+                "model_name": "base",
+                "device": "cpu",
+                "compute_type": "int8",
+                "language": "zh",
+                "download_root": tmp_path / "faster-whisper",
+                "hf_home": tmp_path / "huggingface",
+            },
+        ),
+        (
+            "Piper",
+            {
+                "model_path": tmp_path / "zh.onnx",
+                "config_path": tmp_path / "zh.onnx.json",
+                "executable": "piper",
+            },
+        ),
+    ]
+
+
+def test_build_pipeline_uses_new_default_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    import voice_interaction.cli as cli
+
+    created: dict[str, dict[str, object]] = {}
+
+    class FakeDashScope:
+        def __init__(self, **kwargs: object) -> None:
+            created["asr"] = kwargs
+
+    class FakeCosyVoice:
+        def __init__(self, **kwargs: object) -> None:
+            created["tts"] = kwargs
+
+    monkeypatch.setattr(cli, "DashScopeAsrProvider", FakeDashScope)
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceTts", FakeCosyVoice)
+    monkeypatch.setattr(cli, "OpenAICompatibleLLM", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "Playback", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "MicrophoneCapture", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
+
+    settings = cli.Settings(
+        llm_api_key="secret",
+        asr_dashscope_api_key="asr-secret",
+        metrics_path=tmp_path / "turns.jsonl",
+    )
+
+    _, pipeline, _ = cli.build_pipeline(settings)
+
+    assert created == {
+        "asr": {
+            "api_key": "asr-secret",
+            "model": "fun-asr-realtime",
+            "workspace": None,
+            "language_hints": ["zh"],
+        },
+        "tts": {
+            "api_key": "asr-secret",
+            "model": "cosyvoice-v3-flash",
+            "voice": "longxiaochun_v3",
+            "sample_rate": 24_000,
+            "workspace": None,
+        },
+    }
+    assert pipeline["max_reply_chunk_chars"] == 16

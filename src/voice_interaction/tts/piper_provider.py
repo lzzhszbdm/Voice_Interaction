@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -92,11 +93,16 @@ class PiperTts:
 def _run_piper(command: list[str], text: str) -> None:
     """Execute Piper and surface process failures with actionable context."""
     try:
+        child_environment = os.environ.copy()
+        # Piper is a Python CLI on Windows; force its stdin to decode UTF-8
+        # instead of inheriting the system GBK code page.
+        child_environment["PYTHONIOENCODING"] = "utf-8"
         completed = subprocess.run(
             command,
             input=text,
             text=True,
             encoding="utf-8",
+            env=child_environment,
             capture_output=True,
             check=False,
         )

@@ -9,16 +9,43 @@ from voice_interaction.config import Settings
 def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     settings = Settings(
         llm_api_key="secret",
+        asr_dashscope_api_key=None,
         metrics_path=tmp_path / "turns.jsonl",
     )
 
     assert settings.sample_rate == 16_000
     assert settings.frame_ms == 20
-    assert settings.vad_end_silence_ms == 300
+    assert settings.vad_end_silence_ms == 200
+    assert settings.asr_provider == "dashscope"
+    assert settings.asr_dashscope_api_key is None
+    assert settings.asr_dashscope_model == "fun-asr-realtime"
+    assert settings.asr_model == "base"
     assert settings.asr_device == "cpu"
     assert settings.asr_compute_type == "int8"
     assert settings.asr_download_root == Path("models/faster-whisper")
     assert settings.hf_home == Path("models/huggingface")
+    assert settings.tts_provider == "cosyvoice"
+    assert settings.tts_cosyvoice_api_key is None
+    assert settings.tts_cosyvoice_model == "cosyvoice-v3-flash"
+    assert settings.tts_cosyvoice_voice == "longxiaochun_v3"
+    assert settings.tts_cosyvoice_sample_rate == 24_000
+    assert settings.tts_cosyvoice_workspace is None
+    assert settings.tts_sherpa_model == Path(
+        "models/sherpa/vits-icefall-zh-aishell3/model.onnx"
+    )
+    assert settings.tts_sherpa_tokens == Path(
+        "models/sherpa/vits-icefall-zh-aishell3/tokens.txt"
+    )
+    assert settings.tts_sherpa_lexicon == Path(
+        "models/sherpa/vits-icefall-zh-aishell3/lexicon.txt"
+    )
+    assert settings.tts_sherpa_data_dir is None
+    assert settings.tts_sherpa_num_threads == 2
+    assert settings.tts_sherpa_speed == 1.0
+    assert settings.tts_sherpa_speaker_id == 10
+    assert settings.tts_edge_voice == "zh-CN-XiaoxiaoNeural"
+    assert settings.tts_edge_speed == 1.0
+    assert settings.max_reply_chunk_chars == 16
     assert settings.frame_samples == 320
 
 

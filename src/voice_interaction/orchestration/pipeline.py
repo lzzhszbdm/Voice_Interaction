@@ -29,6 +29,7 @@ class VoicePipeline:
         tts: TtsProvider,
         playback: object,
         metrics_sink: JsonlMetricsSink,
+        max_reply_chunk_chars: int = 24,
         clock: Callable[[], int] = monotonic_ns,
         on_transcript: Callable[[Transcript], None] | None = None,
         on_reply_delta: Callable[[TextDelta], None] | None = None,
@@ -38,6 +39,7 @@ class VoicePipeline:
         self._tts = tts
         self._playback = playback
         self._metrics_sink = metrics_sink
+        self._max_reply_chunk_chars = max_reply_chunk_chars
         self._clock = clock
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
@@ -54,14 +56,14 @@ class VoicePipeline:
             self._require_matching_turn_id(
                 "ASR transcript", transcript.turn_id, speech.turn_id
             )
+            metrics.mark("asr_final_ns", self._clock())
             if not transcript.text.strip():
                 raise RuntimeError("ASR returned empty transcript")
             metrics.transcript = transcript.text
-            metrics.mark("asr_final_ns", self._clock())
             if self._on_transcript is not None:
                 self._on_transcript(transcript)
 
-            chunker = SentenceChunker()
+            chunker = SentenceChunker(max_chars=self._max_reply_chunk_chars)
             metrics.mark("llm_request_ns", self._clock())
             received_first_token = False
             received_first_audio = False

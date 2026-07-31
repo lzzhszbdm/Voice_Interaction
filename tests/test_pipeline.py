@@ -129,6 +129,26 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
     assert json.loads(metrics_path.read_text(encoding="utf-8")) == metrics.as_record()
 
 
+async def test_process_turn_uses_configured_reply_chunk_limit(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "你好", "zh", None, completed_ns=80)),
+        llm=FakeLlm([TextDelta("turn-1", "a" * 25, received_ns=0)]),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        max_reply_chunk_chars=24,
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
+    )
+
+    await pipeline.process_turn(_speech())
+
+    assert pipeline._tts.calls == [("turn-1", "a" * 24), ("turn-1", "a")]
+
+
 async def test_process_turn_notifies_transcript_and_reply_delta_callbacks(
     tmp_path: Path,
 ) -> None:
@@ -210,6 +230,7 @@ async def test_process_turn_rejects_empty_asr_transcript_before_downstream_stage
     record = json.loads(metrics_path.read_text(encoding="utf-8"))
     assert record["turn_id"] == "turn-1"
     assert record["error"] == "RuntimeError: ASR returned empty transcript"
+    assert record["timestamps_ns"]["asr_final_ns"] == 101
 
 
 async def test_process_turn_rejects_provider_results_for_another_turn(

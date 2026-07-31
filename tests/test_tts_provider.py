@@ -8,6 +8,22 @@ import pytest
 import soundfile as sf
 
 
+class FakeSherpaGeneratedAudio:
+    samples = np.array([0.1, -0.2, 0.3], dtype=np.float32)
+    sample_rate = 22_050
+
+
+class FakeSherpaTts:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, float, int]] = []
+
+    def generate(
+        self, text: str, speed: float, sid: int
+    ) -> FakeSherpaGeneratedAudio:
+        self.calls.append((text, speed, sid))
+        return FakeSherpaGeneratedAudio()
+
+
 async def test_synthesize_invokes_piper_and_returns_timed_mono_audio(
     tmp_path: Path,
 ) -> None:
@@ -127,3 +143,287 @@ def test_run_piper_encodes_text_input_as_utf_8(
     assert captured["input"] == "你好，机器人。"
     assert captured["text"] is True
     assert captured["encoding"] == "utf-8"
+
+
+def test_run_piper_forces_utf8_for_the_child_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.tts import piper_provider
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*args: object, **kwargs: object) -> SimpleNamespace:
+        captured.update(kwargs)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(piper_provider.subprocess, "run", fake_run)
+
+    piper_provider._run_piper(["piper"], "你好")
+
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+class FakeEdgeCommunicate:
+    def __init__(self, chunks: list[dict[str, object]], **kwargs: object) -> None:
+        self.chunks = chunks
+        self.kwargs = kwargs
+
+    def stream(self):
+        async def iterator():
+            for chunk in self.chunks:
+                yield chunk
+
+        return iterator()
+
+
+async def test_edge_tts_collects_stream_and_returns_mono_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.tts import edge_tts_provider
+
+    communicate_calls: list[dict[str, object]] = []
+
+    def communicator(**kwargs: object) -> FakeEdgeCommunicate:
+        communicate_calls.append(kwargs)
+        return FakeEdgeCommunicate(
+            [
+                {"type": "WordBoundary", "offset": 1},
+                {"type": "audio", "data": b"first"},
+                {"type": "audio", "data": b"second"},
+            ],
+            **kwargs,
+        )
+
+    read_calls: list[bytes] = []
+
+    def fake_read(source: object, **kwargs: object) -> tuple[np.ndarray, int]:
+        read_calls.append(source.read())
+        assert kwargs == {"dtype": "float32", "always_2d": True}
+        return np.array([[0.25, 0.75], [-0.5, 0.5]], dtype=np.float32), 24_000
+
+    monkeypatch.setattr(edge_tts_provider.sf, "read", fake_read)
+    provider = edge_tts_provider.EdgeTts(
+        voice="zh-CN-YunxiNeural",
+        speed=1.2,
+        communicator_factory=communicator,
+        clock=lambda: 321,
+    )
+
+    audio = await provider.synthesize("turn-edge", "你好，机器人。")
+
+    assert communicate_calls == [
+        {"text": "你好，机器人。", "voice": "zh-CN-YunxiNeural", "rate": "+20%"}
+    ]
+    assert read_calls == [b"firstsecond"]
+    assert audio.turn_id == "turn-edge"
+    assert audio.sample_rate == 24_000
+    assert audio.generated_ns == 321
+    np.testing.assert_allclose(audio.samples, np.array([0.5, 0.0], dtype=np.float32))
+
+
+async def test_edge_tts_rejects_blank_text_and_surfaces_stream_errors() -> None:
+    from voice_interaction.tts.edge_tts_provider import EdgeTts
+
+    provider = EdgeTts(communicator_factory=lambda **_: None)
+
+    with pytest.raises(ValueError, match="nonblank text"):
+        await provider.synthesize("turn-empty", "  ")
+
+    class FailingCommunicate:
+        def stream(self):
+            async def iterator():
+                raise ConnectionError("offline")
+                yield  # pragma: no cover
+
+            return iterator()
+
+    provider = EdgeTts(communicator_factory=lambda **_: FailingCommunicate())
+
+    with pytest.raises(RuntimeError, match="Edge TTS synthesis failed: offline"):
+        await provider.synthesize("turn-offline", "你好")
+
+
+async def test_edge_tts_rejects_a_stream_without_audio() -> None:
+    from voice_interaction.tts.edge_tts_provider import EdgeTts
+
+    class EmptyCommunicate:
+        def stream(self):
+            async def iterator():
+                yield {"type": "WordBoundary", "offset": 0}
+
+            return iterator()
+
+    provider = EdgeTts(communicator_factory=lambda **_: EmptyCommunicate())
+
+    with pytest.raises(RuntimeError, match="Edge TTS returned no audio"):
+        await provider.synthesize("turn-no-audio", "你好")
+
+
+async def test_sherpa_onnx_synthesizes_with_configured_model_and_speed(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.tts.sherpa_onnx_provider import SherpaOnnxTts
+
+    model_path = tmp_path / "vits-zh.onnx"
+    tokens_path = tmp_path / "tokens.txt"
+    lexicon_path = tmp_path / "lexicon.txt"
+    model_path.write_bytes(b"model")
+    tokens_path.write_text("tokens", encoding="utf-8")
+    lexicon_path.write_text("lexicon", encoding="utf-8")
+    (tmp_path / "phontab").write_text("", encoding="utf-8")
+    (tmp_path / "phonindex").write_text("", encoding="utf-8")
+    (tmp_path / "phondata").write_text("", encoding="utf-8")
+    (tmp_path / "intonations").write_text("", encoding="utf-8")
+    fake_tts = FakeSherpaTts()
+    captured: dict[str, object] = {}
+
+    def factory(config: object) -> FakeSherpaTts:
+        captured["config"] = config
+        return fake_tts
+
+    provider = SherpaOnnxTts(
+        model_path=model_path,
+        tokens_path=tokens_path,
+        lexicon_path=lexicon_path,
+        data_dir=tmp_path,
+        num_threads=2,
+        speed=1.2,
+        speaker_id=10,
+        tts_factory=factory,
+        clock=lambda: 654,
+    )
+
+    audio = await provider.synthesize("turn-sherpa", "你好，机器人。~")
+
+    assert captured["config"] is not None
+    assert captured["config"].model.vits.lexicon == str(lexicon_path)
+    assert fake_tts.calls == [("你好，机器人。", 1.2, 10)]
+    assert audio.turn_id == "turn-sherpa"
+    assert audio.sample_rate == 22_050
+    assert audio.generated_ns == 654
+    np.testing.assert_array_equal(audio.samples, np.array([0.1, -0.2, 0.3], dtype=np.float32))
+
+
+async def test_sherpa_onnx_returns_empty_audio_for_blank_text(tmp_path: Path) -> None:
+    from voice_interaction.tts.sherpa_onnx_provider import SherpaOnnxTts
+
+    provider = SherpaOnnxTts(
+        model_path=tmp_path / "vits-zh.onnx",
+        tokens_path=tmp_path / "tokens.txt",
+        tts_factory=lambda _: pytest.fail("blank text must not load Sherpa"),
+        clock=lambda: 987,
+    )
+
+    audio = await provider.synthesize("turn-empty", "  ")
+
+    assert audio.turn_id == "turn-empty"
+    assert audio.samples.size == 0
+    assert audio.sample_rate == 22_050
+    assert audio.generated_ns == 987
+
+
+class FakeCosyVoiceResult:
+    def __init__(
+        self,
+        audio_data: bytes,
+        status_code: int = 200,
+        audio_url: str | None = None,
+    ) -> None:
+        self.audio_data = audio_data
+        self.status_code = status_code
+        self.code = ""
+        self.message = ""
+        self.audio_url = audio_url
+
+
+async def test_cosyvoice_collects_streaming_pcm_and_returns_audio() -> None:
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    first = np.array([0, 16_384], dtype="<i2").tobytes()
+    second = np.array([-16_384, 32_767], dtype="<i2").tobytes()
+    calls: list[dict[str, object]] = []
+
+    def fake_synthesizer(**kwargs: object):
+        calls.append(kwargs)
+        return iter(
+            [
+                FakeCosyVoiceResult(first),
+                FakeCosyVoiceResult(second),
+                FakeCosyVoiceResult(first + second, audio_url="https://example.invalid/audio"),
+            ]
+        )
+
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        synthesizer_factory=fake_synthesizer,
+        workspace="workspace-id",
+        clock=lambda: 456,
+    )
+
+    audio = await provider.synthesize("turn-cosy", "你好～")
+
+    assert calls == [
+        {
+            "model": "cosyvoice-v3-flash",
+            "text": "你好",
+            "voice": "longxiaochun_v3",
+            "audio_format": "pcm",
+            "sample_rate": 24_000,
+            "stream": True,
+            "workspace": "workspace-id",
+            "api_key": "secret",
+        }
+    ]
+    assert audio.turn_id == "turn-cosy"
+    assert audio.sample_rate == 24_000
+    assert audio.generated_ns == 456
+    assert audio.samples.dtype == np.float32
+    np.testing.assert_allclose(
+        audio.samples,
+        np.array([0.0, 0.5, -0.5, 32_767 / 32_768], dtype=np.float32),
+    )
+
+
+async def test_cosyvoice_rejects_blank_text_without_calling_service() -> None:
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    called = False
+
+    def fake_synthesizer(**_: object):
+        nonlocal called
+        called = True
+        return iter(())
+
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        synthesizer_factory=fake_synthesizer,
+    )
+
+    with pytest.raises(ValueError, match="nonblank text"):
+        await provider.synthesize("turn-empty", "  ")
+
+    assert not called
+
+
+@pytest.mark.parametrize(
+    ("result", "error_message"),
+    [
+        (FakeCosyVoiceResult(b"", status_code=400), "status 400"),
+        (None, "no audio"),
+    ],
+)
+async def test_cosyvoice_reports_failed_or_empty_stream(
+    result: FakeCosyVoiceResult | None,
+    error_message: str,
+) -> None:
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        synthesizer_factory=lambda **_: iter([result]) if result is not None else iter(()),
+    )
+
+    with pytest.raises(RuntimeError, match=error_message):
+        await provider.synthesize("turn-error", "你好")
