@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     tts_edge_speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
     metrics_path: Path = Path("logs/turns.jsonl")
+    experiment: str = "default"
     max_reply_chunk_chars: int = Field(default=16, ge=12, le=120)
     first_tts_max_wait_ms: int = Field(default=180, ge=20, le=2_000)
 
@@ -79,6 +80,13 @@ class Settings(BaseSettings):
         if not value.strip():
             raise ValueError("llm_api_key must not be empty")
         return value
+
+    @field_validator("experiment")
+    @classmethod
+    def validate_experiment(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("experiment must not be empty")
+        return value.strip()
 
     @field_validator("input_device", "output_device", mode="before")
     @classmethod

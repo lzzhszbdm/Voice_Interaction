@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from time import monotonic_ns
 
 from voice_interaction.asr.base import AsrProvider
@@ -35,6 +35,7 @@ class VoicePipeline:
         clock: Callable[[], int] = monotonic_ns,
         on_transcript: Callable[[Transcript], None] | None = None,
         on_reply_delta: Callable[[TextDelta], None] | None = None,
+        metadata: Mapping[str, object] | None = None,
     ) -> None:
         self._asr = asr
         self._llm = llm
@@ -52,6 +53,7 @@ class VoicePipeline:
         self._clock = clock
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
+        self._metadata = dict(metadata or {})
 
     async def aclose(self) -> None:
         """Release playback resources owned by this pipeline."""
@@ -71,14 +73,32 @@ class VoicePipeline:
         speech: SpeechSegment,
         *,
         transcript: Transcript | None = None,
+        asr_timestamps_ns: Mapping[str, int] | None = None,
     ) -> TurnMetrics:
         """Process ``speech`` and persist one metrics record, even on failure."""
-        metrics = TurnMetrics(turn_id=speech.turn_id)
+        metrics = TurnMetrics(turn_id=speech.turn_id, metadata=dict(self._metadata))
         metrics.mark("speech_started_ns", speech.speech_started_ns)
         metrics.mark("last_voice_ns", speech.last_voice_ns)
         metrics.mark("endpoint_detected_ns", speech.endpoint_detected_ns)
 
+        stage = "asr"
         try:
+            if transcript is None:
+                metrics.mark("asr_request_started_ns", self._clock())
+            else:
+                transcript_timestamps = asr_timestamps_ns or getattr(
+                    transcript, "timings_ns", {}
+                )
+                for name in (
+                    "asr_request_started_ns",
+                    "asr_first_interim_ns",
+                    "asr_finish_requested_ns",
+                    "asr_final_callback_ns",
+                    "asr_session_closed_ns",
+                ):
+                    timestamp_ns = transcript_timestamps.get(name)
+                    if timestamp_ns is not None:
+                        metrics.mark(name, timestamp_ns)
             if transcript is None:
                 transcript = await self._asr.transcribe(speech)
             self._require_matching_turn_id(
@@ -92,7 +112,10 @@ class VoicePipeline:
                 self._on_transcript(transcript)
 
             chunker = SentenceChunker(max_chars=self._max_reply_chunk_chars)
-            metrics.mark("llm_request_ns", self._clock())
+            stage = "llm"
+            llm_request_ns = self._clock()
+            metrics.mark("llm_request_started_ns", llm_request_ns)
+            metrics.mark("llm_request_ns", llm_request_ns)
             received_first_token = False
             received_first_audio = False
             started_playback = False
@@ -108,7 +131,7 @@ class VoicePipeline:
                 sentence_queue = asyncio.Queue(maxsize=2)
 
                 async def tts_worker() -> None:
-                    nonlocal received_first_audio, started_playback
+                    nonlocal received_first_audio, started_playback, stage
                     while True:
                         sentence = await sentence_queue.get()
                         try:
@@ -116,6 +139,7 @@ class VoicePipeline:
                                 return
                             if not isinstance(sentence, str):
                                 raise TypeError("TTS sentence queue contained non-text data")
+                            stage = "tts"
                             received_first_audio, started_playback = await self._speak_sentence(
                                 turn_id=speech.turn_id,
                                 sentence=sentence,
@@ -159,7 +183,9 @@ class VoicePipeline:
                 async for delta in self._llm.stream_reply(speech.turn_id, transcript.text):
                     self._require_matching_turn_id("LLM delta", delta.turn_id, speech.turn_id)
                     if delta.text and not received_first_token:
-                        metrics.mark("llm_first_token_ns", self._clock())
+                        first_token_ns = self._clock()
+                        metrics.mark("llm_response_started_ns", first_token_ns)
+                        metrics.mark("llm_first_token_ns", first_token_ns)
                         received_first_token = True
                     if self._on_reply_delta is not None:
                         self._on_reply_delta(delta)
@@ -169,6 +195,7 @@ class VoicePipeline:
                         await cancel_flush_timer()
                     for sentence in sentences:
                         if sentence_queue is None:
+                            stage = "tts"
                             received_first_audio, started_playback = await self._speak_sentence(
                                 turn_id=speech.turn_id,
                                 sentence=sentence,
@@ -180,9 +207,11 @@ class VoicePipeline:
                         await enqueue_sentences(sentences)
                         schedule_flush_timer()
 
+                metrics.mark("llm_completed_ns", self._clock())
                 await cancel_flush_timer()
                 for sentence in chunker.flush():
                     if sentence_queue is None:
+                        stage = "tts"
                         received_first_audio, started_playback = await self._speak_sentence(
                             turn_id=speech.turn_id,
                             sentence=sentence,
@@ -210,10 +239,13 @@ class VoicePipeline:
                     cancel_turn(speech.turn_id)
                 except Exception:
                     pass
+                metrics.mark("playback_stopped_ns", self._clock())
             metrics.error = f"{type(error).__name__}: {error}"
+            metrics.failure_stage = stage
             self._metrics_sink.write(metrics)
             raise
 
+        metrics.mark("turn_completed_ns", self._clock())
         self._metrics_sink.write(metrics)
         return metrics
 

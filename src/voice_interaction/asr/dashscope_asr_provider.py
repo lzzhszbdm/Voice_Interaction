@@ -82,6 +82,12 @@ class DashScopeRealtimeAsrSession:
         self._final_text = ""
         self._current_text = ""
         self._last_update: tuple[str, bool] | None = None
+        self._timestamps_ns: dict[str, int] = {}
+
+    @property
+    def timings_ns(self) -> dict[str, int]:
+        """Return local monotonic boundaries observed by the realtime session."""
+        return dict(self._timestamps_ns)
 
     async def start(self) -> None:
         """Create and start the cloud session."""
@@ -89,6 +95,7 @@ class DashScopeRealtimeAsrSession:
             raise RuntimeError("ASR realtime session has already started")
         if self._cancelled:
             raise RuntimeError("ASR realtime session has been cancelled")
+        self._timestamps_ns.setdefault("asr_request_started_ns", self._clock())
         self._loop = asyncio.get_running_loop()
         callback = _RealtimeCallback(self)
         recognition_factory = self._recognition_factory or _import_recognition()
@@ -140,6 +147,7 @@ class DashScopeRealtimeAsrSession:
             raise RuntimeError("ASR realtime session has been cancelled")
         if not self._done.is_set():
             self._finishing = True
+            self._timestamps_ns.setdefault("asr_finish_requested_ns", self._clock())
             await asyncio.to_thread(self._recognition.stop)
             await asyncio.sleep(0)
             if not self._done.is_set():
@@ -153,6 +161,7 @@ class DashScopeRealtimeAsrSession:
             language=self._language_hints[0] if self._language_hints else None,
             language_probability=None,
             completed_ns=self._clock(),
+            timings_ns=self.timings_ns,
         )
 
     async def cancel(self) -> None:
@@ -190,6 +199,10 @@ class DashScopeRealtimeAsrSession:
             if not text:
                 continue
             is_final = sentence.get("end_time") is not None
+            if is_final:
+                self._timestamps_ns.setdefault("asr_final_callback_ns", self._clock())
+            elif "asr_first_interim_ns" not in self._timestamps_ns:
+                self._timestamps_ns["asr_first_interim_ns"] = self._clock()
             if is_final:
                 self._final_text += text
                 self._current_text = ""
@@ -249,6 +262,7 @@ class DashScopeRealtimeAsrSession:
                 self._last_update = (self._final_text, True)
                 self._queue.put_nowait(update)
         self._done.set()
+        self._timestamps_ns.setdefault("asr_session_closed_ns", self._clock())
         self._queue.put_nowait(_SESSION_END)
 
     def _drain_queue(self) -> None:

@@ -205,9 +205,10 @@ def test_turn_summary_formats_required_latencies_and_missing_values() -> None:
     )
 
     assert cli._turn_summary(metrics) == (
-        "耗时（毫秒）：VAD 收尾 1.500 ms | ASR 2.500 ms | "
-        "LLM 首 token 4.500 ms | 首 TTS 1.500 ms | "
-        "播放交接 1.250 ms | 说完→首声 12.250 ms"
+        "耗时（毫秒）：VAD 收尾 1.500 ms | endpoint→ASR final 2.500 ms | "
+        "ASR final→LLM 首 token 5.500 ms | LLM 首 token→TTS 请求 n/a ms | "
+        "TTS 请求→首音频 1.500 ms | 首音频→播放队列 1.250 ms | "
+        "队列→设备首帧 n/a ms | 说完→首声 12.250 ms"
     )
     assert "VAD 收尾 n/a ms" in cli._turn_summary(TurnMetrics(turn_id="turn-2"))
 
@@ -278,9 +279,10 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
         "识别和回复中...\n"
         "用户: 你好\n"
         "助手: 你好！\n"
-        "耗时（毫秒）：VAD 收尾 1.000 ms | ASR 1.000 ms | "
-        "LLM 首 token 1.000 ms | 首 TTS 1.000 ms | "
-        "播放交接 1.000 ms | 说完→首声 6.000 ms\n"
+        "耗时（毫秒）：VAD 收尾 1.000 ms | endpoint→ASR final 1.000 ms | "
+        "ASR final→LLM 首 token 2.000 ms | LLM 首 token→TTS 请求 n/a ms | "
+        "TTS 请求→首音频 1.000 ms | 首音频→播放队列 1.000 ms | "
+        "队列→设备首帧 n/a ms | 说完→首声 6.000 ms\n"
     )
 
 

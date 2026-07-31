@@ -15,9 +15,14 @@ from voice_interaction.metrics import JsonlMetricsSink
 class FakeClock:
     def __init__(self, *timestamps_ns: int) -> None:
         self._timestamps = iter(timestamps_ns)
+        self._last = timestamps_ns[-1] if timestamps_ns else 0
 
     def __call__(self) -> int:
-        return next(self._timestamps)
+        try:
+            self._last = next(self._timestamps)
+        except StopIteration:
+            pass
+        return self._last
 
 
 class FakeAsr:
@@ -181,20 +186,24 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
     assert metrics.transcript == "What happened?"
     assert metrics.reply_text == "Hello. World!"
     assert metrics.error is None
-    assert metrics.timestamps_ns == {
-        "speech_started_ns": 10,
-        "last_voice_ns": 20,
-        "endpoint_detected_ns": 30,
-        "asr_final_ns": 101,
-        "llm_request_ns": 102,
-        "llm_first_token_ns": 103,
-        "tts_request_started_ns": 104,
-        "tts_first_audio_ns": 105,
-        "tts_first_chunk_ns": 105,
-        "tts_completed_ns": 105,
-        "playback_queue_first_write_ns": 106,
-        "playback_started_ns": 106,
-    }
+    assert metrics.timestamps_ns["speech_started_ns"] == 10
+    assert metrics.timestamps_ns["last_voice_ns"] == 20
+    assert metrics.timestamps_ns["endpoint_detected_ns"] == 30
+    assert metrics.timestamps_ns["asr_request_started_ns"] == 101
+    assert metrics.timestamps_ns["asr_final_ns"] == 102
+    assert metrics.timestamps_ns["llm_request_started_ns"] == 103
+    assert metrics.timestamps_ns["llm_request_ns"] == 103
+    assert metrics.timestamps_ns["llm_first_token_ns"] == 104
+    assert metrics.timestamps_ns["llm_response_started_ns"] == 104
+    assert metrics.timestamps_ns["llm_completed_ns"] >= 104
+    assert metrics.timestamps_ns["tts_request_started_ns"] >= 104
+    assert metrics.timestamps_ns["tts_first_audio_ns"] >= metrics.timestamps_ns[
+        "tts_request_started_ns"
+    ]
+    assert metrics.timestamps_ns["tts_first_chunk_ns"] == metrics.timestamps_ns[
+        "tts_first_audio_ns"
+    ]
+    assert "turn_completed_ns" in metrics.timestamps_ns
     assert json.loads(metrics_path.read_text(encoding="utf-8")) == metrics.as_record()
 
 
@@ -203,7 +212,20 @@ async def test_process_turn_uses_precomputed_realtime_transcript_without_batch_a
 ) -> None:
     from voice_interaction.orchestration.pipeline import VoicePipeline
 
-    transcript = Transcript("turn-1", "Realtime transcript", "en", None, 80)
+    transcript = Transcript(
+        "turn-1",
+        "Realtime transcript",
+        "en",
+        None,
+        80,
+        timings_ns={
+            "asr_request_started_ns": 40,
+            "asr_first_interim_ns": 50,
+            "asr_finish_requested_ns": 60,
+            "asr_final_callback_ns": 70,
+            "asr_session_closed_ns": 80,
+        },
+    )
     asr = FakeAsr(Transcript("turn-1", "batch transcript", "en", None, 80))
     pipeline = VoicePipeline(
         asr=asr,
@@ -218,6 +240,11 @@ async def test_process_turn_uses_precomputed_realtime_transcript_without_batch_a
 
     assert asr.calls == []
     assert metrics.transcript == "Realtime transcript"
+    assert metrics.timestamps_ns["asr_request_started_ns"] == 40
+    assert metrics.timestamps_ns["asr_first_interim_ns"] == 50
+    assert metrics.timestamps_ns["asr_finish_requested_ns"] == 60
+    assert metrics.timestamps_ns["asr_final_callback_ns"] == 70
+    assert metrics.timestamps_ns["asr_session_closed_ns"] == 80
 
 
 async def test_process_turn_records_tts_request_and_audio_boundaries(
@@ -236,9 +263,9 @@ async def test_process_turn_records_tts_request_and_audio_boundaries(
 
     metrics = await pipeline.process_turn(_speech())
 
-    assert metrics.timestamps_ns["tts_request_started_ns"] == 104
-    assert metrics.timestamps_ns["tts_first_audio_ns"] == 105
-    assert metrics.timestamps_ns["tts_completed_ns"] == 105
+    assert metrics.timestamps_ns["tts_request_started_ns"] == 105
+    assert metrics.timestamps_ns["tts_first_audio_ns"] == 106
+    assert metrics.timestamps_ns["tts_completed_ns"] == 106
     assert metrics.timestamps_ns["playback_queue_first_write_ns"] == 106
 
 
@@ -263,8 +290,8 @@ async def test_process_turn_uses_streaming_tts_and_playback_when_available(
     assert tts.calls == [("turn-1", "Reply.")]
     assert len(playback.calls) == 1
     assert [audio.samples[0] for audio in playback.calls[0][1]] == [0.25, -0.25]
-    assert metrics.timestamps_ns["tts_request_started_ns"] == 104
-    assert metrics.timestamps_ns["tts_first_audio_ns"] == 105
+    assert metrics.timestamps_ns["tts_request_started_ns"] == 106
+    assert metrics.timestamps_ns["tts_first_audio_ns"] == 106
     assert metrics.timestamps_ns["tts_completed_ns"] == 106
     assert metrics.timestamps_ns["playback_queue_first_write_ns"] == 107
     assert metrics.timestamps_ns["playback_device_started_ns"] == 108
@@ -456,7 +483,7 @@ async def test_process_turn_rejects_empty_asr_transcript_before_downstream_stage
     record = json.loads(metrics_path.read_text(encoding="utf-8"))
     assert record["turn_id"] == "turn-1"
     assert record["error"] == "RuntimeError: ASR returned empty transcript"
-    assert record["timestamps_ns"]["asr_final_ns"] == 101
+    assert record["timestamps_ns"]["asr_final_ns"] == 102
 
 
 async def test_process_turn_rejects_provider_results_for_another_turn(

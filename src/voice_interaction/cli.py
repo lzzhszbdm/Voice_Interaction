@@ -209,6 +209,24 @@ def build_pipeline(
         metrics_sink=JsonlMetricsSink(settings.metrics_path),
         max_reply_chunk_chars=settings.max_reply_chunk_chars,
         first_tts_max_wait_ms=settings.first_tts_max_wait_ms,
+        metadata={
+            "experiment": settings.experiment,
+            "asr_provider": settings.asr_provider,
+            "asr_model": settings.asr_dashscope_model
+            if settings.asr_provider == "dashscope"
+            else settings.asr_model,
+            "asr_mode": "realtime"
+            if settings.asr_realtime_enabled and settings.asr_provider == "dashscope"
+            else "batch",
+            "llm_model": settings.llm_model,
+            "tts_provider": settings.tts_provider,
+            "tts_model": settings.tts_cosyvoice_model
+            if settings.tts_provider == "cosyvoice"
+            else None,
+            "tts_voice": settings.tts_cosyvoice_voice
+            if settings.tts_provider == "cosyvoice"
+            else None,
+        },
         on_transcript=on_transcript,
         on_reply_delta=on_reply_delta,
     )
@@ -241,12 +259,17 @@ def _turn_latencies(metrics: TurnMetrics) -> tuple[float | None, ...]:
         if "playback_queue_first_write_ns" in metrics.timestamps_ns
         else "playback_started_ns"
     )
+    tts_request_to_audio = metrics.tts_request_to_first_audio_ms
+    if tts_request_to_audio is None:
+        tts_request_to_audio = metrics.elapsed_ms("llm_first_token_ns", tts_first_audio)
     return (
         metrics.elapsed_ms("last_voice_ns", "endpoint_detected_ns"),
         metrics.elapsed_ms("endpoint_detected_ns", "asr_final_ns"),
-        metrics.elapsed_ms("llm_request_ns", "llm_first_token_ns"),
-        metrics.elapsed_ms("llm_first_token_ns", tts_first_audio),
+        metrics.elapsed_ms("asr_final_ns", "llm_first_token_ns"),
+        metrics.elapsed_ms("llm_first_token_ns", "tts_request_started_ns"),
+        tts_request_to_audio,
         metrics.elapsed_ms(tts_first_audio, playback_queue_first_write),
+        metrics.elapsed_ms("playback_queue_first_write_ns", "playback_device_started_ns"),
         metrics.eou_to_first_audio_ms,
     )
 
@@ -256,16 +279,25 @@ def _format_latency(milliseconds: float | None) -> str:
 
 
 def _turn_summary(metrics: TurnMetrics) -> str:
-    vad, asr, llm_first_token, first_tts, playback_handoff, first_audio = (
-        _turn_latencies(metrics)
-    )
+    (
+        vad,
+        asr,
+        asr_to_llm,
+        llm_to_tts_request,
+        tts_request_to_audio,
+        audio_to_queue,
+        queue_to_device,
+        first_audio,
+    ) = _turn_latencies(metrics)
     return (
         "耗时（毫秒）："
         f"VAD 收尾 {_format_latency(vad)} ms | "
-        f"ASR {_format_latency(asr)} ms | "
-        f"LLM 首 token {_format_latency(llm_first_token)} ms | "
-        f"首 TTS {_format_latency(first_tts)} ms | "
-        f"播放交接 {_format_latency(playback_handoff)} ms | "
+        f"endpoint→ASR final {_format_latency(asr)} ms | "
+        f"ASR final→LLM 首 token {_format_latency(asr_to_llm)} ms | "
+        f"LLM 首 token→TTS 请求 {_format_latency(llm_to_tts_request)} ms | "
+        f"TTS 请求→首音频 {_format_latency(tts_request_to_audio)} ms | "
+        f"首音频→播放队列 {_format_latency(audio_to_queue)} ms | "
+        f"队列→设备首帧 {_format_latency(queue_to_device)} ms | "
         f"说完→首声 {_format_latency(first_audio)} ms"
     )
 

@@ -47,6 +47,8 @@ class TurnMetrics:
     transcript: str = ""
     reply_text: str = ""
     error: str | None = None
+    failure_stage: str | None = None
+    metadata: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_nonblank_string(self.turn_id, "turn_id")
@@ -56,6 +58,10 @@ class TurnMetrics:
             raise ValueError("reply_text must be a string")
         if self.error is not None and not isinstance(self.error, str):
             raise ValueError("error must be a string or None")
+        if self.failure_stage is not None and not isinstance(self.failure_stage, str):
+            raise ValueError("failure_stage must be a string or None")
+        if not isinstance(self.metadata, dict):
+            raise ValueError("metadata must be a dictionary")
         self.timestamps_ns = {
             _validate_nonblank_string(name, "timestamp name"): _validate_timestamp(
                 timestamp_ns, name
@@ -94,6 +100,19 @@ class TurnMetrics:
     def tts_request_to_complete_ms(self) -> float | None:
         """Return TTS request-to-complete latency."""
         return self.elapsed_ms("tts_request_started_ns", "tts_completed_ns")
+
+    @property
+    def asr_endpoint_to_final_ms(self) -> float | None:
+        return self.elapsed_ms("endpoint_detected_ns", "asr_final_ns")
+
+    @property
+    def llm_request_to_first_token_ms(self) -> float | None:
+        start = (
+            "llm_request_started_ns"
+            if "llm_request_started_ns" in self.timestamps_ns
+            else "llm_request_ns"
+        )
+        return self.elapsed_ms(start, "llm_first_token_ns")
 
     @property
     def eou_to_playback_queue_ms(self) -> float | None:

@@ -5,7 +5,7 @@ nanoseconds. This module deliberately does not read the wall clock. Published
 audio arrays must not be mutated by either their producer or consumer.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 from uuid import uuid4
 
@@ -109,10 +109,17 @@ class Transcript:
     language: str | None
     language_probability: float | None
     completed_ns: int
+    timings_ns: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_turn_id(self.turn_id)
         _validate_timestamp(self.completed_ns, "completed_ns")
+        if not isinstance(self.timings_ns, dict):
+            raise ValueError("timings_ns must be a dictionary")
+        for name, timestamp_ns in self.timings_ns.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("timing names must be nonblank strings")
+            _validate_timestamp(timestamp_ns, name)
 
 
 @dataclass(frozen=True, slots=True)

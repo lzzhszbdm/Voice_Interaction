@@ -115,6 +115,13 @@ async def test_realtime_session_streams_pcm_frames_and_final_transcript() -> Non
     assert transcript.turn_id == "turn-realtime"
     assert transcript.text == "final"
     assert transcript.completed_ns == 456
+    assert set(transcript.timings_ns) >= {
+        "asr_request_started_ns",
+        "asr_first_interim_ns",
+        "asr_finish_requested_ns",
+        "asr_final_callback_ns",
+        "asr_session_closed_ns",
+    }
 
 
 async def test_realtime_session_rejects_frames_from_another_sample_rate() -> None:
