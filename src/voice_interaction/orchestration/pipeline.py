@@ -59,7 +59,19 @@ class VoicePipeline:
         if callable(close):
             await asyncio.to_thread(close)
 
-    async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
+    def create_realtime_asr_session(self, turn_id: str) -> object | None:
+        """Return the optional realtime ASR session for one reserved turn."""
+        create_session = getattr(self._asr, "create_realtime_session", None)
+        if not callable(create_session):
+            return None
+        return create_session(turn_id)
+
+    async def process_turn(
+        self,
+        speech: SpeechSegment,
+        *,
+        transcript: Transcript | None = None,
+    ) -> TurnMetrics:
         """Process ``speech`` and persist one metrics record, even on failure."""
         metrics = TurnMetrics(turn_id=speech.turn_id)
         metrics.mark("speech_started_ns", speech.speech_started_ns)
@@ -67,7 +79,8 @@ class VoicePipeline:
         metrics.mark("endpoint_detected_ns", speech.endpoint_detected_ns)
 
         try:
-            transcript = await self._asr.transcribe(speech)
+            if transcript is None:
+                transcript = await self._asr.transcribe(speech)
             self._require_matching_turn_id(
                 "ASR transcript", transcript.turn_id, speech.turn_id
             )

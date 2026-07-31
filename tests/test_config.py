@@ -8,6 +8,7 @@ from voice_interaction.config import Settings
 
 def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     settings = Settings(
+        _env_file=None,
         llm_api_key="secret",
         asr_dashscope_api_key=None,
         metrics_path=tmp_path / "turns.jsonl",

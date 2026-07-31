@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from typing import Protocol
 
 import numpy as np
@@ -50,6 +51,7 @@ class EndpointDetector:
         start_frames: int,
         end_silence_frames: int,
         pre_roll_frames: int,
+        turn_id_factory: Callable[[], str] = new_turn_id,
     ) -> None:
         if start_frames < 1:
             raise ValueError("start_frames must be positive")
@@ -62,10 +64,17 @@ class EndpointDetector:
         self._start_frames = start_frames
         self._end_silence_frames = end_silence_frames
         self._pre_roll_frames = pre_roll_frames
+        self._turn_id_factory = turn_id_factory
         self.reset()
+
+    @property
+    def current_turn_id(self) -> str:
+        """Return the id reserved for the current capture turn."""
+        return self._turn_id
 
     def reset(self) -> None:
         """Forget pending and active audio without emitting a segment."""
+        self._turn_id = self._turn_id_factory()
         self._pre_roll: deque[AudioFrame] = deque(
             maxlen=self._pre_roll_frames + self._start_frames
         )
@@ -95,7 +104,7 @@ class EndpointDetector:
             return None
 
         segment = SpeechSegment(
-            turn_id=new_turn_id(),
+            turn_id=self._turn_id,
             samples=np.concatenate(self._active_samples),
             sample_rate=self._sample_rate,
             speech_started_ns=self._speech_started_ns,

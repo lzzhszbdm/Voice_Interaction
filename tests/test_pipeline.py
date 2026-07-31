@@ -198,6 +198,28 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
     assert json.loads(metrics_path.read_text(encoding="utf-8")) == metrics.as_record()
 
 
+async def test_process_turn_uses_precomputed_realtime_transcript_without_batch_asr(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    transcript = Transcript("turn-1", "Realtime transcript", "en", None, 80)
+    asr = FakeAsr(Transcript("turn-1", "batch transcript", "en", None, 80))
+    pipeline = VoicePipeline(
+        asr=asr,
+        llm=FakeLlm([TextDelta("turn-1", "Reply.", received_ns=0)]),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
+    )
+
+    metrics = await pipeline.process_turn(_speech(), transcript=transcript)
+
+    assert asr.calls == []
+    assert metrics.transcript == "Realtime transcript"
+
+
 async def test_process_turn_records_tts_request_and_audio_boundaries(
     tmp_path: Path,
 ) -> None:

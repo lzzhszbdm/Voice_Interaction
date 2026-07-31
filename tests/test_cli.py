@@ -83,6 +83,82 @@ def test_listen_for_segment_processes_fake_capture_with_fake_vad() -> None:
     assert capture.closed is True
 
 
+def test_listen_for_realtime_segment_streams_frames_before_endpoint() -> None:
+    import voice_interaction.cli as cli
+
+    speech_frame = AudioFrame(
+        samples=np.ones(320, dtype=np.float32),
+        sample_rate=16_000,
+        captured_ns=100,
+        sequence=0,
+    )
+    silence_frame = AudioFrame(
+        samples=np.zeros(320, dtype=np.float32),
+        sample_rate=16_000,
+        captured_ns=120,
+        sequence=1,
+    )
+
+    class FakeCapture:
+        async def frames(self):
+            yield speech_frame
+            yield silence_frame
+
+    class FakeVad:
+        def is_speech(self, received: AudioFrame) -> bool:
+            return received is speech_frame
+
+    class FakeSession:
+        def __init__(self, turn_id: str) -> None:
+            self.turn_id = turn_id
+            self.frames: list[AudioFrame] = []
+            self.started = False
+            self.finished = False
+            self.cancelled = False
+
+        async def start(self) -> None:
+            self.started = True
+
+        async def send_frame(self, frame: AudioFrame) -> None:
+            self.frames.append(frame)
+
+        async def finish(self) -> Transcript:
+            self.finished = True
+            return Transcript(self.turn_id, "hello", "en", None, 400)
+
+        async def cancel(self) -> None:
+            self.cancelled = True
+
+    sessions: list[FakeSession] = []
+
+    def create_session(turn_id: str) -> FakeSession:
+        session = FakeSession(turn_id)
+        sessions.append(session)
+        return session
+
+    endpoint = EndpointDetector(
+        vad=FakeVad(),
+        start_frames=1,
+        end_silence_frames=1,
+        pre_roll_frames=0,
+    )
+
+    speech, transcript = asyncio.run(
+        cli.listen_for_realtime_segment(
+            FakeCapture(),
+            endpoint,
+            create_session,
+        )
+    )
+
+    assert transcript is not None
+    assert transcript.turn_id == speech.turn_id
+    assert transcript.text == "hello"
+    assert sessions[0].started is True
+    assert sessions[0].finished is True
+    assert sessions[0].frames == [speech_frame, silence_frame]
+
+
 def test_run_turns_closes_llm_when_endpoint_setup_fails(monkeypatch) -> None:
     import voice_interaction.cli as cli
 
@@ -348,6 +424,7 @@ def test_build_pipeline_selects_configured_asr_and_tts_providers(
     monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
 
     settings = cli.Settings(
+        _env_file=None,
         llm_api_key="secret",
         asr_provider="faster_whisper",
         asr_model="base",
@@ -413,6 +490,7 @@ def test_build_pipeline_uses_new_default_providers(
     monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
 
     settings = cli.Settings(
+        _env_file=None,
         llm_api_key="secret",
         asr_dashscope_api_key="asr-secret",
         metrics_path=tmp_path / "turns.jsonl",

@@ -68,6 +68,63 @@ async def listen_for_segment(
     raise RuntimeError("microphone capture ended before a speech segment was detected")
 
 
+async def _cancel_realtime_session(session: object) -> None:
+    cancel = getattr(session, "cancel", None)
+    if not callable(cancel):
+        return
+    try:
+        await cancel()
+    except Exception:
+        pass
+
+
+async def listen_for_realtime_segment(
+    capture: Any,
+    endpoint_detector: Any,
+    session_factory: Callable[[str], object | None],
+) -> tuple[SpeechSegment, Transcript | None]:
+    """Capture one segment while optionally streaming frames to cloud ASR."""
+    frames: AsyncIterator[AudioFrame] = capture.frames()
+    session: object | None = None
+    try:
+        try:
+            session = session_factory(endpoint_detector.current_turn_id)
+            if session is not None:
+                await session.start()
+        except Exception:
+            if session is not None:
+                await _cancel_realtime_session(session)
+            session = None
+
+        async for frame in frames:
+            if session is not None:
+                try:
+                    await session.send_frame(frame)
+                except Exception:
+                    await _cancel_realtime_session(session)
+                    session = None
+
+            speech = endpoint_detector.process(frame)
+            if speech is None:
+                continue
+
+            transcript: Transcript | None = None
+            if session is not None:
+                try:
+                    transcript = await session.finish()
+                except Exception:
+                    await _cancel_realtime_session(session)
+            return speech, transcript
+    finally:
+        if session is not None:
+            await _cancel_realtime_session(session)
+        close = getattr(frames, "aclose", None)
+        if close is not None:
+            await close()
+
+    raise RuntimeError("microphone capture ended before a speech segment was detected")
+
+
 def build_pipeline(
     settings: Settings,
     *,
@@ -239,10 +296,33 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
             completed += 1
             reply_started = False
             print("请说话...")
-            speech = await listen_for_segment(capture, endpoint_detector)
+            realtime_factory = None
+            if getattr(settings, "asr_realtime_enabled", False):
+                candidate_factory = getattr(
+                    pipeline,
+                    "create_realtime_asr_session",
+                    None,
+                )
+                if callable(candidate_factory):
+                    realtime_factory = candidate_factory
+            if realtime_factory is None:
+                speech = await listen_for_segment(capture, endpoint_detector)
+                realtime_transcript = None
+            else:
+                speech, realtime_transcript = await listen_for_realtime_segment(
+                    capture,
+                    endpoint_detector,
+                    realtime_factory,
+                )
             print("识别和回复中...")
             try:
-                metrics = await pipeline.process_turn(speech)
+                if realtime_transcript is None:
+                    metrics = await pipeline.process_turn(speech)
+                else:
+                    metrics = await pipeline.process_turn(
+                        speech,
+                        transcript=realtime_transcript,
+                    )
             except Exception as error:
                 if str(error) == "ASR returned empty transcript":
                     print("本轮没有识别到清晰语音，请再说一次。")
