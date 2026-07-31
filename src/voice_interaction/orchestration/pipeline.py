@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from time import monotonic_ns
 
@@ -43,6 +44,12 @@ class VoicePipeline:
         self._clock = clock
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
+
+    async def aclose(self) -> None:
+        """Release playback resources owned by this pipeline."""
+        close = getattr(self._playback, "close", None)
+        if callable(close):
+            await asyncio.to_thread(close)
 
     async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
         """Process ``speech`` and persist one metrics record, even on failure."""
@@ -113,6 +120,52 @@ class VoicePipeline:
     ) -> tuple[bool, bool]:
         if not received_first_audio:
             metrics.mark("tts_request_started_ns", self._clock())
+
+        stream_synthesize = getattr(self._tts, "stream_synthesize", None)
+        play_stream = getattr(self._playback, "play_stream", None)
+        if callable(stream_synthesize) and callable(play_stream):
+            first_audio_seen = False
+
+            async def audio_chunks():
+                nonlocal first_audio_seen
+                async for audio in stream_synthesize(turn_id, sentence):
+                    self._require_matching_turn_id("TTS audio", audio.turn_id, turn_id)
+                    if not first_audio_seen:
+                        first_audio_ns = self._clock()
+                        metrics.mark("tts_first_audio_ns", first_audio_ns)
+                        metrics.mark("tts_first_chunk_ns", first_audio_ns)
+                        first_audio_seen = True
+                    yield audio
+                if first_audio_seen and "tts_completed_ns" not in metrics.timestamps_ns:
+                    metrics.mark("tts_completed_ns", self._clock())
+
+            await play_stream(turn_id, audio_chunks())
+            if not first_audio_seen:
+                raise RuntimeError("TTS stream returned no audio")
+            received_first_audio = True
+
+            queue_first_write_ns = getattr(
+                self._playback, "queue_first_write_ns", None
+            )
+            if (
+                isinstance(queue_first_write_ns, int)
+                and "playback_queue_first_write_ns" not in metrics.timestamps_ns
+            ):
+                metrics.mark("playback_queue_first_write_ns", queue_first_write_ns)
+            device_started_ns = getattr(self._playback, "device_started_ns", None)
+            if (
+                isinstance(device_started_ns, int)
+                and "playback_device_started_ns" not in metrics.timestamps_ns
+            ):
+                metrics.mark("playback_device_started_ns", device_started_ns)
+            if not started_playback:
+                playback_started_ns = device_started_ns or queue_first_write_ns
+                if not isinstance(playback_started_ns, int):
+                    playback_started_ns = self._clock()
+                metrics.mark("playback_started_ns", playback_started_ns)
+                started_playback = True
+            return received_first_audio, started_playback
+
         audio = await self._tts.synthesize(turn_id, sentence)
         self._require_matching_turn_id("TTS audio", audio.turn_id, turn_id)
         if not received_first_audio:

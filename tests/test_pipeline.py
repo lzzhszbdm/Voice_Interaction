@@ -60,12 +60,47 @@ class FakeTts:
         )
 
 
+class FakeStreamingTts:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def stream_synthesize(self, turn_id: str, text: str):
+        self.calls.append((turn_id, text))
+        yield AudioBuffer(
+            turn_id=turn_id,
+            samples=np.array([0.25], dtype=np.float32),
+            sample_rate=24_000,
+            generated_ns=0,
+        )
+        yield AudioBuffer(
+            turn_id=turn_id,
+            samples=np.array([-0.25], dtype=np.float32),
+            sample_rate=24_000,
+            generated_ns=0,
+        )
+
+
 class FakePlayback:
     def __init__(self) -> None:
         self.calls: list[AudioBuffer] = []
+        self.closed = False
 
     async def play(self, audio: AudioBuffer) -> None:
         self.calls.append(audio)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeStreamingPlayback:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, list[AudioBuffer]]] = []
+        self.queue_first_write_ns = 107
+        self.device_started_ns = 108
+
+    async def play_stream(self, turn_id: str, chunks) -> None:
+        received = [chunk async for chunk in chunks]
+        self.calls.append((turn_id, received))
 
 
 def _speech() -> SpeechSegment:
@@ -153,6 +188,51 @@ async def test_process_turn_records_tts_request_and_audio_boundaries(
     assert metrics.timestamps_ns["tts_first_audio_ns"] == 105
     assert metrics.timestamps_ns["tts_completed_ns"] == 105
     assert metrics.timestamps_ns["playback_queue_first_write_ns"] == 106
+
+
+async def test_process_turn_uses_streaming_tts_and_playback_when_available(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    tts = FakeStreamingTts()
+    playback = FakeStreamingPlayback()
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=FakeLlm([TextDelta("turn-1", "Reply.", received_ns=0)]),
+        tts=tts,
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
+    )
+
+    metrics = await pipeline.process_turn(_speech())
+
+    assert tts.calls == [("turn-1", "Reply.")]
+    assert len(playback.calls) == 1
+    assert [audio.samples[0] for audio in playback.calls[0][1]] == [0.25, -0.25]
+    assert metrics.timestamps_ns["tts_request_started_ns"] == 104
+    assert metrics.timestamps_ns["tts_first_audio_ns"] == 105
+    assert metrics.timestamps_ns["tts_completed_ns"] == 106
+    assert metrics.timestamps_ns["playback_queue_first_write_ns"] == 107
+    assert metrics.timestamps_ns["playback_device_started_ns"] == 108
+
+
+async def test_pipeline_aclose_closes_owned_playback(tmp_path: Path) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    playback = FakePlayback()
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=FakeLlm([]),
+        tts=FakeTts(),
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+    )
+
+    await pipeline.aclose()
+
+    assert playback.closed is True
 
 
 async def test_process_turn_uses_configured_reply_chunk_limit(

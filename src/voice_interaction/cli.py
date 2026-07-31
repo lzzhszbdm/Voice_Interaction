@@ -250,7 +250,12 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
             print()
             print(_turn_summary(metrics))
     finally:
-        await llm.aclose()
+        try:
+            close_pipeline = getattr(pipeline, "aclose", None)
+            if callable(close_pipeline):
+                await close_pipeline()
+        finally:
+            await llm.aclose()
 
 
 def main(argv: list[str] | None = None) -> int:

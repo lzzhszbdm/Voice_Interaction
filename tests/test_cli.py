@@ -147,6 +147,10 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
         def __init__(self, on_transcript, on_reply_delta) -> None:
             self._on_transcript = on_transcript
             self._on_reply_delta = on_reply_delta
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
 
         async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
             self._on_transcript(Transcript("turn-1", "你好", "zh", 0.99, 0))
@@ -165,10 +169,14 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
                 },
             )
 
+    created: dict[str, FakePipeline] = {}
+
     def build_pipeline(settings: object, **kwargs: object) -> tuple[object, object, FakeLlm]:
+        pipeline = FakePipeline(kwargs["on_transcript"], kwargs["on_reply_delta"])
+        created["pipeline"] = pipeline
         return (
             object(),
-            FakePipeline(kwargs["on_transcript"], kwargs["on_reply_delta"]),
+            pipeline,
             FakeLlm(),
         )
 
@@ -188,6 +196,7 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
 
     asyncio.run(cli.run_turns(object(), 1))
 
+    assert created["pipeline"].closed is True
     assert capsys.readouterr().out == (
         "请说话...\n"
         "识别和回复中...\n"
