@@ -81,6 +81,7 @@ def build_pipeline(
             model=settings.asr_dashscope_model,
             language_hints=[settings.asr_language] if settings.asr_language else None,
             workspace=settings.asr_workspace,
+            realtime_enabled=settings.asr_realtime_enabled,
         )
     elif settings.asr_provider == "faster_whisper":
         asr = FasterWhisperAsr(

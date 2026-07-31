@@ -17,6 +17,7 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.frame_ms == 20
     assert settings.vad_end_silence_ms == 200
     assert settings.asr_provider == "dashscope"
+    assert settings.asr_realtime_enabled is False
     assert settings.asr_dashscope_api_key is None
     assert settings.asr_dashscope_model == "fun-asr-realtime"
     assert settings.asr_model == "base"

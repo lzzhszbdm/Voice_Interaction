@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     vad_pre_roll_ms: int = Field(default=200, ge=0, le=1_000)
 
     asr_provider: str = "dashscope"
+    asr_realtime_enabled: bool = False
     asr_dashscope_api_key: str | None = None
     asr_dashscope_model: str = "fun-asr-realtime"
     asr_model: str = "base"

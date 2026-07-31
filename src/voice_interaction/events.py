@@ -116,6 +116,20 @@ class Transcript:
 
 
 @dataclass(frozen=True, slots=True)
+class AsrUpdate:
+    """An interim or final update emitted by a realtime ASR session."""
+
+    turn_id: str
+    text: str
+    is_final: bool
+    received_ns: int
+
+    def __post_init__(self) -> None:
+        _validate_turn_id(self.turn_id)
+        _validate_timestamp(self.received_ns, "received_ns")
+
+
+@dataclass(frozen=True, slots=True)
 class TextDelta:
     """An incremental text update associated with an interaction turn."""
 

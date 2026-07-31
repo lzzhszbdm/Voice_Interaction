@@ -426,6 +426,7 @@ def test_build_pipeline_uses_new_default_providers(
             "model": "fun-asr-realtime",
             "workspace": None,
             "language_hints": ["zh"],
+            "realtime_enabled": False,
         },
         "tts": {
             "api_key": "asr-secret",
