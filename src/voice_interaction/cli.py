@@ -150,6 +150,7 @@ def build_pipeline(
         playback=playback,
         metrics_sink=JsonlMetricsSink(settings.metrics_path),
         max_reply_chunk_chars=settings.max_reply_chunk_chars,
+        first_tts_max_wait_ms=settings.first_tts_max_wait_ms,
         on_transcript=on_transcript,
         on_reply_delta=on_reply_delta,
     )

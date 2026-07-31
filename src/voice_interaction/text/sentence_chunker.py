@@ -59,6 +59,11 @@ class SentenceChunker:
             return []
         return [self._take(len(self._buffer))]
 
+    @property
+    def has_pending(self) -> bool:
+        """Return whether text is waiting for a boundary or explicit flush."""
+        return bool(self._buffer)
+
     def _next_sentence_end(self) -> int | None:
         for index, character in enumerate(self._buffer):
             if character in self._SENTENCE_TERMINATORS:

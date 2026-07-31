@@ -70,6 +70,7 @@ class Settings(BaseSettings):
 
     metrics_path: Path = Path("logs/turns.jsonl")
     max_reply_chunk_chars: int = Field(default=16, ge=12, le=120)
+    first_tts_max_wait_ms: int = Field(default=180, ge=20, le=2_000)
 
     @field_validator("llm_api_key")
     @classmethod

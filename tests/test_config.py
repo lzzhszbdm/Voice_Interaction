@@ -46,6 +46,7 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.tts_edge_voice == "zh-CN-XiaoxiaoNeural"
     assert settings.tts_edge_speed == 1.0
     assert settings.max_reply_chunk_chars == 16
+    assert settings.first_tts_max_wait_ms == 180
     assert settings.frame_samples == 320
 
 

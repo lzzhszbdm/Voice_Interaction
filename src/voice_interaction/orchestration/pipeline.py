@@ -31,6 +31,7 @@ class VoicePipeline:
         playback: object,
         metrics_sink: JsonlMetricsSink,
         max_reply_chunk_chars: int = 24,
+        first_tts_max_wait_ms: int = 180,
         clock: Callable[[], int] = monotonic_ns,
         on_transcript: Callable[[Transcript], None] | None = None,
         on_reply_delta: Callable[[TextDelta], None] | None = None,
@@ -41,6 +42,13 @@ class VoicePipeline:
         self._playback = playback
         self._metrics_sink = metrics_sink
         self._max_reply_chunk_chars = max_reply_chunk_chars
+        if (
+            isinstance(first_tts_max_wait_ms, bool)
+            or not isinstance(first_tts_max_wait_ms, int)
+            or not 20 <= first_tts_max_wait_ms <= 2_000
+        ):
+            raise ValueError("first_tts_max_wait_ms must be between 20 and 2000")
+        self._first_tts_max_wait_seconds = first_tts_max_wait_ms / 1_000
         self._clock = clock
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
@@ -79,6 +87,8 @@ class VoicePipeline:
             streaming_playback = callable(getattr(self._playback, "play_stream", None))
             sentence_queue: asyncio.Queue[object] | None = None
             worker_task: asyncio.Task[None] | None = None
+            flush_timer_task: asyncio.Task[None] | None = None
+            sentence_enqueue_lock = asyncio.Lock()
             sentence_end = object()
 
             if streaming_tts and streaming_playback:
@@ -105,6 +115,33 @@ class VoicePipeline:
 
                 worker_task = asyncio.create_task(tts_worker())
 
+            async def enqueue_sentences(sentences: list[str]) -> None:
+                if sentence_queue is None:
+                    return
+                async with sentence_enqueue_lock:
+                    for sentence in sentences:
+                        await sentence_queue.put(sentence)
+
+            async def flush_after_timeout() -> None:
+                await asyncio.sleep(self._first_tts_max_wait_seconds)
+                await enqueue_sentences(chunker.flush())
+
+            def schedule_flush_timer() -> None:
+                nonlocal flush_timer_task
+                if sentence_queue is None or not chunker.has_pending:
+                    return
+                if flush_timer_task is None or flush_timer_task.done():
+                    flush_timer_task = asyncio.create_task(flush_after_timeout())
+
+            async def cancel_flush_timer() -> None:
+                nonlocal flush_timer_task
+                if flush_timer_task is None:
+                    return
+                if not flush_timer_task.done():
+                    flush_timer_task.cancel()
+                await asyncio.gather(flush_timer_task, return_exceptions=True)
+                flush_timer_task = None
+
             try:
                 async for delta in self._llm.stream_reply(speech.turn_id, transcript.text):
                     self._require_matching_turn_id("LLM delta", delta.turn_id, speech.turn_id)
@@ -114,7 +151,10 @@ class VoicePipeline:
                     if self._on_reply_delta is not None:
                         self._on_reply_delta(delta)
                     metrics.reply_text += delta.text
-                    for sentence in chunker.push(delta.text):
+                    sentences = chunker.push(delta.text)
+                    if sentences and sentence_queue is not None:
+                        await cancel_flush_timer()
+                    for sentence in sentences:
                         if sentence_queue is None:
                             received_first_audio, started_playback = await self._speak_sentence(
                                 turn_id=speech.turn_id,
@@ -123,9 +163,11 @@ class VoicePipeline:
                                 received_first_audio=received_first_audio,
                                 started_playback=started_playback,
                             )
-                        else:
-                            await sentence_queue.put(sentence)
+                    if sentence_queue is not None:
+                        await enqueue_sentences(sentences)
+                        schedule_flush_timer()
 
+                await cancel_flush_timer()
                 for sentence in chunker.flush():
                     if sentence_queue is None:
                         received_first_audio, started_playback = await self._speak_sentence(
@@ -136,12 +178,13 @@ class VoicePipeline:
                             started_playback=started_playback,
                         )
                     else:
-                        await sentence_queue.put(sentence)
+                        await enqueue_sentences([sentence])
 
                 if sentence_queue is not None and worker_task is not None:
-                    await sentence_queue.put(sentence_end)
+                    await enqueue_sentences([sentence_end])
                     await worker_task
             except BaseException:
+                await cancel_flush_timer()
                 if worker_task is not None and not worker_task.done():
                     worker_task.cancel()
                 if worker_task is not None:

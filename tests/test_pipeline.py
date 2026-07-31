@@ -81,6 +81,17 @@ class FakeStreamingTts:
         )
 
 
+class TimedStreamingTts(FakeStreamingTts):
+    def __init__(self) -> None:
+        super().__init__()
+        self.first_request = asyncio.Event()
+
+    async def stream_synthesize(self, turn_id: str, text: str):
+        self.first_request.set()
+        async for chunk in super().stream_synthesize(turn_id, text):
+            yield chunk
+
+
 class FakePlayback:
     def __init__(self) -> None:
         self.calls: list[AudioBuffer] = []
@@ -271,6 +282,37 @@ async def test_streaming_reply_allows_llm_to_continue_while_first_audio_plays(
     await process_task
 
     assert [text for _, text in pipeline._tts.calls] == ["First.", "Second."]
+
+
+async def test_streaming_reply_flushes_short_text_after_max_wait(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    tts = TimedStreamingTts()
+    playback = FakeStreamingPlayback()
+
+    class SlowLlm(FakeLlm):
+        async def _stream(self) -> AsyncIterator[TextDelta]:
+            yield TextDelta("turn-1", "短", received_ns=0)
+            await asyncio.sleep(0.5)
+            yield TextDelta("turn-1", "文本", received_ns=0)
+
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=SlowLlm([]),
+        tts=tts,
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        first_tts_max_wait_ms=50,
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
+    )
+
+    process_task = asyncio.create_task(pipeline.process_turn(_speech()))
+    await asyncio.wait_for(tts.first_request.wait(), timeout=0.3)
+    await process_task
+
+    assert tts.calls[0] == ("turn-1", "短")
 
 
 async def test_pipeline_aclose_closes_owned_playback(tmp_path: Path) -> None:
