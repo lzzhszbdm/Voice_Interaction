@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -104,6 +105,20 @@ class FakeStreamingPlayback:
 
     async def play_stream(self, turn_id: str, chunks) -> None:
         received = [chunk async for chunk in chunks]
+        self.calls.append((turn_id, received))
+
+
+class BlockingStreamingPlayback(FakeStreamingPlayback):
+    def __init__(self) -> None:
+        super().__init__()
+        self.first_playback_started = asyncio.Event()
+        self.release_first_playback = asyncio.Event()
+
+    async def play_stream(self, turn_id: str, chunks) -> None:
+        received = [chunk async for chunk in chunks]
+        if not self.calls:
+            self.first_playback_started.set()
+            await self.release_first_playback.wait()
         self.calls.append((turn_id, received))
 
 
@@ -220,6 +235,42 @@ async def test_process_turn_uses_streaming_tts_and_playback_when_available(
     assert metrics.timestamps_ns["tts_completed_ns"] == 106
     assert metrics.timestamps_ns["playback_queue_first_write_ns"] == 107
     assert metrics.timestamps_ns["playback_device_started_ns"] == 108
+
+
+async def test_streaming_reply_allows_llm_to_continue_while_first_audio_plays(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    playback = BlockingStreamingPlayback()
+
+    class CoordinatedLlm(FakeLlm):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.second_delta_emitted = asyncio.Event()
+
+        async def _stream(self) -> AsyncIterator[TextDelta]:
+            yield TextDelta("turn-1", "First.", received_ns=0)
+            await playback.first_playback_started.wait()
+            self.second_delta_emitted.set()
+            yield TextDelta("turn-1", "Second.", received_ns=0)
+
+    llm = CoordinatedLlm()
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=llm,
+        tts=FakeStreamingTts(),
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        clock=FakeClock(101, 102, 103, 104, 105, 106),
+    )
+
+    process_task = asyncio.create_task(pipeline.process_turn(_speech()))
+    await asyncio.wait_for(llm.second_delta_emitted.wait(), timeout=0.5)
+    playback.release_first_playback.set()
+    await process_task
+
+    assert [text for _, text in pipeline._tts.calls] == ["First.", "Second."]
 
 
 async def test_pipeline_aclose_closes_owned_playback(tmp_path: Path) -> None:

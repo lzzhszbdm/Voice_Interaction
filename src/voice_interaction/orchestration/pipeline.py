@@ -75,32 +75,78 @@ class VoicePipeline:
             received_first_token = False
             received_first_audio = False
             started_playback = False
+            streaming_tts = callable(getattr(self._tts, "stream_synthesize", None))
+            streaming_playback = callable(getattr(self._playback, "play_stream", None))
+            sentence_queue: asyncio.Queue[object] | None = None
+            worker_task: asyncio.Task[None] | None = None
+            sentence_end = object()
 
-            async for delta in self._llm.stream_reply(speech.turn_id, transcript.text):
-                self._require_matching_turn_id("LLM delta", delta.turn_id, speech.turn_id)
-                if delta.text and not received_first_token:
-                    metrics.mark("llm_first_token_ns", self._clock())
-                    received_first_token = True
-                if self._on_reply_delta is not None:
-                    self._on_reply_delta(delta)
-                metrics.reply_text += delta.text
-                for sentence in chunker.push(delta.text):
-                    received_first_audio, started_playback = await self._speak_sentence(
-                        turn_id=speech.turn_id,
-                        sentence=sentence,
-                        metrics=metrics,
-                        received_first_audio=received_first_audio,
-                        started_playback=started_playback,
-                    )
+            if streaming_tts and streaming_playback:
+                sentence_queue = asyncio.Queue(maxsize=2)
 
-            for sentence in chunker.flush():
-                received_first_audio, started_playback = await self._speak_sentence(
-                    turn_id=speech.turn_id,
-                    sentence=sentence,
-                    metrics=metrics,
-                    received_first_audio=received_first_audio,
-                    started_playback=started_playback,
-                )
+                async def tts_worker() -> None:
+                    nonlocal received_first_audio, started_playback
+                    while True:
+                        sentence = await sentence_queue.get()
+                        try:
+                            if sentence is sentence_end:
+                                return
+                            if not isinstance(sentence, str):
+                                raise TypeError("TTS sentence queue contained non-text data")
+                            received_first_audio, started_playback = await self._speak_sentence(
+                                turn_id=speech.turn_id,
+                                sentence=sentence,
+                                metrics=metrics,
+                                received_first_audio=received_first_audio,
+                                started_playback=started_playback,
+                            )
+                        finally:
+                            sentence_queue.task_done()
+
+                worker_task = asyncio.create_task(tts_worker())
+
+            try:
+                async for delta in self._llm.stream_reply(speech.turn_id, transcript.text):
+                    self._require_matching_turn_id("LLM delta", delta.turn_id, speech.turn_id)
+                    if delta.text and not received_first_token:
+                        metrics.mark("llm_first_token_ns", self._clock())
+                        received_first_token = True
+                    if self._on_reply_delta is not None:
+                        self._on_reply_delta(delta)
+                    metrics.reply_text += delta.text
+                    for sentence in chunker.push(delta.text):
+                        if sentence_queue is None:
+                            received_first_audio, started_playback = await self._speak_sentence(
+                                turn_id=speech.turn_id,
+                                sentence=sentence,
+                                metrics=metrics,
+                                received_first_audio=received_first_audio,
+                                started_playback=started_playback,
+                            )
+                        else:
+                            await sentence_queue.put(sentence)
+
+                for sentence in chunker.flush():
+                    if sentence_queue is None:
+                        received_first_audio, started_playback = await self._speak_sentence(
+                            turn_id=speech.turn_id,
+                            sentence=sentence,
+                            metrics=metrics,
+                            received_first_audio=received_first_audio,
+                            started_playback=started_playback,
+                        )
+                    else:
+                        await sentence_queue.put(sentence)
+
+                if sentence_queue is not None and worker_task is not None:
+                    await sentence_queue.put(sentence_end)
+                    await worker_task
+            except BaseException:
+                if worker_task is not None and not worker_task.done():
+                    worker_task.cancel()
+                if worker_task is not None:
+                    await asyncio.gather(worker_task, return_exceptions=True)
+                raise
         except Exception as error:
             cancel_turn = getattr(self._playback, "cancel_turn", None)
             if callable(cancel_turn):
@@ -137,9 +183,10 @@ class VoicePipeline:
                 async for audio in stream_synthesize(turn_id, sentence):
                     self._require_matching_turn_id("TTS audio", audio.turn_id, turn_id)
                     if not first_audio_seen:
-                        first_audio_ns = self._clock()
-                        metrics.mark("tts_first_audio_ns", first_audio_ns)
-                        metrics.mark("tts_first_chunk_ns", first_audio_ns)
+                        if "tts_first_audio_ns" not in metrics.timestamps_ns:
+                            first_audio_ns = self._clock()
+                            metrics.mark("tts_first_audio_ns", first_audio_ns)
+                            metrics.mark("tts_first_chunk_ns", first_audio_ns)
                         first_audio_seen = True
                     yield audio
                 if first_audio_seen and "tts_completed_ns" not in metrics.timestamps_ns:
