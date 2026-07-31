@@ -38,6 +38,7 @@ class Playback:
         self._current_offset = 0
         self._queue_first_write_ns: int | None = None
         self._device_started_ns: int | None = None
+        self._active_turn_id: str | None = None
 
     async def play(self, audio: AudioBuffer) -> None:
         """Play ``audio`` to completion without blocking the event loop."""
@@ -62,7 +63,10 @@ class Playback:
             return
 
         self._validate_stream_audio(turn_id, first)
+        if self._active_turn_id is not None and self._active_turn_id != turn_id:
+            self.cancel_turn(self._active_turn_id)
         await self._ensure_output_stream(first.sample_rate)
+        self._active_turn_id = turn_id
         self._queue_first_write_ns = None
         self._device_started_ns = None
         await asyncio.to_thread(self._enqueue, first.samples)
@@ -166,6 +170,7 @@ class Playback:
 
     def stop(self) -> None:
         """Request immediate playback stop from the active backend."""
+        self._active_turn_id = None
         self._drain_queue()
         if self._output_stream is not None:
             stop = getattr(self._output_stream, "abort", None)
@@ -188,6 +193,12 @@ class Playback:
         self._current_samples = None
         self._current_offset = 0
         self._queue_first_write_ns = None
+
+    def cancel_turn(self, turn_id: str) -> None:
+        """Cancel and release playback only when ``turn_id`` is active."""
+        if self._active_turn_id != turn_id:
+            return
+        self.close()
 
     def _drain_queue(self) -> None:
         if self._audio_queue is None:

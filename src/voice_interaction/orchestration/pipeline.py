@@ -102,6 +102,12 @@ class VoicePipeline:
                     started_playback=started_playback,
                 )
         except Exception as error:
+            cancel_turn = getattr(self._playback, "cancel_turn", None)
+            if callable(cancel_turn):
+                try:
+                    cancel_turn(speech.turn_id)
+                except Exception:
+                    pass
             metrics.error = f"{type(error).__name__}: {error}"
             self._metrics_sink.write(metrics)
             raise

@@ -39,7 +39,7 @@ class FakeOutputStream:
                 self.samples.extend(output[:, 0].tolist())
                 time.sleep(0.001)
 
-        self._thread = threading.Thread(target=pump)
+        self._thread = threading.Thread(target=pump, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -131,3 +131,29 @@ async def test_play_stream_reuses_output_stream_and_consumes_chunks_in_order() -
     assert playback.device_started_ns == 123
     nonzero = [sample for sample in backend.output_stream.samples if sample != 0.0]
     np.testing.assert_allclose(nonzero[:4], [0.25, -0.5, 0.75, -0.25])
+
+
+async def test_cancel_turn_stops_only_the_active_turn_and_releases_stream() -> None:
+    from voice_interaction.audio.playback import Playback
+
+    backend = StreamingFakeBackend()
+    playback = Playback(backend=backend, clock=lambda: 123)
+    audio = AudioBuffer(
+        turn_id="turn-1",
+        samples=np.array([0.25], dtype=np.float32),
+        sample_rate=22_050,
+        generated_ns=0,
+    )
+
+    async def chunks():
+        yield audio
+
+    await playback.play_stream("turn-1", chunks())
+    active_stream = backend.output_stream
+
+    playback.cancel_turn("turn-other")
+    assert backend.stopped is False
+    playback.cancel_turn("turn-1")
+
+    assert backend.stopped is True
+    assert active_stream is not None and active_stream.closed is True

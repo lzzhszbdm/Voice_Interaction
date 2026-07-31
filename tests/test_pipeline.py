@@ -84,12 +84,16 @@ class FakePlayback:
     def __init__(self) -> None:
         self.calls: list[AudioBuffer] = []
         self.closed = False
+        self.cancelled_turns: list[str] = []
 
     async def play(self, audio: AudioBuffer) -> None:
         self.calls.append(audio)
 
     def close(self) -> None:
         self.closed = True
+
+    def cancel_turn(self, turn_id: str) -> None:
+        self.cancelled_turns.append(turn_id)
 
 
 class FakeStreamingPlayback:
@@ -307,6 +311,7 @@ async def test_process_turn_records_error_before_reraising_provider_failure(
     assert record["transcript"] == "Hello"
     assert record["reply_text"] == "Reply."
     assert record["error"] == "RuntimeError: piper unavailable"
+    assert pipeline._playback.cancelled_turns == ["turn-1"]
 
 
 async def test_process_turn_rejects_empty_asr_transcript_before_downstream_stages(
