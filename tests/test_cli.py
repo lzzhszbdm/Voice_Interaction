@@ -29,6 +29,41 @@ def test_list_devices_does_not_construct_settings(monkeypatch, capsys) -> None:
     ]
 
 
+def test_build_endpoint_detector_passes_vad_rms_threshold(monkeypatch) -> None:
+    import voice_interaction.cli as cli
+
+    calls: dict[str, object] = {}
+
+    class FakeWebRtcVad:
+        def __init__(self, aggressiveness: int, min_rms_db: float) -> None:
+            calls["aggressiveness"] = aggressiveness
+            calls["min_rms_db"] = min_rms_db
+
+    class FakeEndpointDetector:
+        def __init__(self, **kwargs: object) -> None:
+            calls["endpoint"] = kwargs
+
+    monkeypatch.setattr(cli, "WebRtcVad", FakeWebRtcVad)
+    monkeypatch.setattr(cli, "EndpointDetector", FakeEndpointDetector)
+    settings = cli.Settings(
+        _env_file=None,
+        llm_api_key="secret",
+        vad_aggressiveness=3,
+        vad_min_rms_db=-35.0,
+    )
+
+    cli.build_endpoint_detector(settings)
+
+    assert calls["aggressiveness"] == 3
+    assert calls["min_rms_db"] == -35.0
+    endpoint = calls["endpoint"]
+    assert isinstance(endpoint, dict)
+    assert isinstance(endpoint["vad"], FakeWebRtcVad)
+    assert endpoint["start_frames"] == 3
+    assert endpoint["end_silence_frames"] == 10
+    assert endpoint["pre_roll_frames"] == 10
+
+
 def test_listen_for_segment_processes_fake_capture_with_fake_vad() -> None:
     import voice_interaction.cli as cli
 
@@ -73,14 +108,80 @@ def test_listen_for_segment_processes_fake_capture_with_fake_vad() -> None:
         end_silence_frames=1,
         pre_roll_frames=0,
     )
+    speech_started: list[bool] = []
 
-    speech = asyncio.run(cli.listen_for_segment(capture, endpoint))
+    speech = asyncio.run(
+        cli.listen_for_segment(
+            capture,
+            endpoint,
+            on_speech_started=lambda: speech_started.append(True),
+        )
+    )
     assert speech.samples.size == 640
     assert speech.speech_started_ns == 100
     assert speech.last_voice_ns == 100
     assert speech.endpoint_detected_ns == 120
     assert vad.frames == [speech_frame, silence_frame]
     assert capture.closed is True
+    assert speech_started == [True]
+
+
+def test_process_turn_with_barge_in_cancels_reply_and_returns_new_speech() -> None:
+    import voice_interaction.cli as cli
+
+    first_speech = SpeechSegment(
+        turn_id="turn-1",
+        samples=np.zeros(1, dtype=np.float32),
+        sample_rate=16_000,
+        speech_started_ns=0,
+        last_voice_ns=1,
+        endpoint_detected_ns=2,
+    )
+    next_speech = SpeechSegment(
+        turn_id="turn-2",
+        samples=np.ones(1, dtype=np.float32),
+        sample_rate=16_000,
+        speech_started_ns=3,
+        last_voice_ns=4,
+        endpoint_detected_ns=5,
+    )
+
+    class FakePipeline:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.cancelled_turns: list[str] = []
+
+        async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
+            self.started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("reply should have been interrupted")
+
+        def cancel_turn(self, turn_id: str) -> None:
+            self.cancelled_turns.append(turn_id)
+
+    pipeline = FakePipeline()
+
+    async def listen_for_interrupt(on_speech_started) -> tuple[
+        SpeechSegment, Transcript | None
+    ]:
+        await pipeline.started.wait()
+        on_speech_started()
+        return next_speech, Transcript("turn-2", "继续", "zh", None, completed_ns=6)
+
+    metrics, interrupted = asyncio.run(
+        cli.process_turn_with_barge_in(
+            pipeline,
+            first_speech,
+            listen_for_interrupt,
+        )
+    )
+
+    assert metrics is None
+    assert interrupted == (
+        next_speech,
+        Transcript("turn-2", "继续", "zh", None, completed_ns=6),
+    )
+    assert pipeline.cancelled_turns == ["turn-1"]
 
 
 def test_listen_for_realtime_segment_streams_frames_before_endpoint() -> None:
@@ -382,6 +483,82 @@ def test_run_turns_reports_processing_failure_and_continues(monkeypatch, capsys)
 
     assert pipeline.calls == 2
     assert "本轮处理失败，已记录到日志，请再说一次。" in capsys.readouterr().out
+
+
+def test_run_turns_processes_barge_in_speech_as_the_next_turn(monkeypatch) -> None:
+    import voice_interaction.cli as cli
+
+    first_speech = SpeechSegment(
+        turn_id="turn-1",
+        samples=np.zeros(1, dtype=np.float32),
+        sample_rate=16_000,
+        speech_started_ns=0,
+        last_voice_ns=0,
+        endpoint_detected_ns=0,
+    )
+    interrupted_speech = SpeechSegment(
+        turn_id="turn-2",
+        samples=np.ones(1, dtype=np.float32),
+        sample_rate=16_000,
+        speech_started_ns=1,
+        last_voice_ns=1,
+        endpoint_detected_ns=1,
+    )
+
+    class FakeLlm:
+        async def aclose(self) -> None:
+            pass
+
+    class FakePipeline:
+        def __init__(self) -> None:
+            self.first_started = asyncio.Event()
+            self.processed: list[str] = []
+            self.cancelled: list[str] = []
+
+        async def process_turn(self, speech: SpeechSegment) -> TurnMetrics:
+            self.processed.append(speech.turn_id)
+            if speech.turn_id == "turn-1":
+                self.first_started.set()
+                await asyncio.Event().wait()
+            return TurnMetrics(turn_id=speech.turn_id)
+
+        def cancel_turn(self, turn_id: str) -> None:
+            self.cancelled.append(turn_id)
+
+        async def aclose(self) -> None:
+            pass
+
+    pipeline = FakePipeline()
+    listen_calls = 0
+
+    async def listen_for_segment(
+        capture: object,
+        endpoint: object,
+        **kwargs: object,
+    ) -> SpeechSegment:
+        nonlocal listen_calls
+        listen_calls += 1
+        if listen_calls == 1:
+            return first_speech
+        await pipeline.first_started.wait()
+        callback = kwargs.get("on_speech_started")
+        if callable(callback):
+            callback()
+        return interrupted_speech
+
+    monkeypatch.setattr(
+        cli,
+        "build_pipeline",
+        lambda settings, **kwargs: (object(), pipeline, FakeLlm()),
+    )
+    monkeypatch.setattr(cli, "build_endpoint_detector", lambda settings: object())
+    monkeypatch.setattr(cli, "listen_for_segment", listen_for_segment)
+
+    asyncio.run(cli.run_turns(object(), 1))
+
+    assert pipeline.processed == ["turn-1", "turn-2"]
+    assert pipeline.cancelled == ["turn-1"]
+    assert listen_calls == 2
 
 
 def test_build_pipeline_selects_configured_asr_and_tts_providers(

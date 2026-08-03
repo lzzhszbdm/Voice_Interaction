@@ -21,10 +21,12 @@ class Settings(BaseSettings):
     input_device: int | str | None = None
     output_device: int | str | None = None
 
-    vad_aggressiveness: int = Field(default=2, ge=0, le=3)
-    vad_start_frames: int = Field(default=3, ge=1)
-    vad_end_silence_ms: int = Field(default=200, ge=100, le=1_500)
-    vad_pre_roll_ms: int = Field(default=200, ge=0, le=1_000)
+    # WebRTC VAD settings
+    vad_aggressiveness: int = Field(default=3, ge=0, le=3) # 灵敏程度
+    vad_min_rms_db: float = Field(default=-40.0, ge=-80.0, le=0.0)
+    vad_start_frames: int = Field(default=3, ge=1) # 连续多少帧被判断为语音后
+    vad_end_silence_ms: int = Field(default=200, ge=100, le=1_500) # 连续多少毫秒被判断为静音后
+    vad_pre_roll_ms: int = Field(default=200, ge=0, le=1_000) # 语音开始前的预留时间
 
     asr_provider: str = "dashscope"
     asr_realtime_enabled: bool = False
@@ -42,6 +44,7 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     llm_model: str = "qwen-flash"
     llm_system_prompt: str = "你是机器人语音助手。回答应直接、口语化，通常不超过三句话。"
+    llm_disable_thinking: bool = False
     llm_timeout_seconds: float = Field(default=15, gt=0)
 
     piper_model: Path = Path("models/piper/zh_CN-huayan-medium.onnx")

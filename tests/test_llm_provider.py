@@ -156,3 +156,28 @@ async def test_stream_reply_removes_invalid_unicode_surrogates(
     deltas = [delta async for delta in provider.stream_reply("turn-42", "Hello")]
 
     assert [(delta.text, delta.received_ns) for delta in deltas] == [("好嘞！", 100)]
+
+
+async def test_stream_reply_adds_no_think_only_when_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.llm import openai_compatible
+
+    FakeAsyncOpenAI.constructed.clear()
+    FakeAsyncOpenAI.completions = FakeCompletions(FakeStream(["ok"]))
+    monkeypatch.setattr(openai_compatible, "AsyncOpenAI", FakeAsyncOpenAI)
+    provider = openai_compatible.OpenAICompatibleLLM(
+        model="qwen3:8b",
+        system_prompt="Reply briefly.",
+        disable_thinking=True,
+    )
+
+    [delta async for delta in provider.stream_reply("turn-42", "Hello there")]
+
+    assert FakeAsyncOpenAI.completions.calls[0]["messages"][-1] == {
+        "role": "user",
+        "content": "/no_think\nHello there",
+    }
+    assert FakeAsyncOpenAI.completions.calls[0]["extra_body"] == {
+        "enable_thinking": False,
+    }

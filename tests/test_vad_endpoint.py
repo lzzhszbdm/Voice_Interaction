@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from voice_interaction.config import Settings
 from voice_interaction.events import AudioFrame
+import voice_interaction.vad.webrtc_endpoint as endpoint_module
 from voice_interaction.vad.webrtc_endpoint import (
     EndpointDetector,
     WebRtcVad,
@@ -39,6 +41,29 @@ def test_float32_to_pcm16_clips_and_serializes_little_endian_samples() -> None:
     assert pcm == np.array(
         [-32767, -32767, -16384, 0, 16384, 32767, 32767], dtype="<i2"
     ).tobytes()
+
+
+def test_rms_dbfs_reports_normalized_audio_level() -> None:
+    from voice_interaction.vad.webrtc_endpoint import rms_dbfs
+
+    assert rms_dbfs(np.array([0.1, -0.1], dtype=np.float32)) == pytest.approx(-20.0)
+    assert rms_dbfs(np.zeros(4, dtype=np.float32)) == pytest.approx(-120.0)
+
+
+def test_webrtc_vad_rejects_audio_below_rms_threshold(monkeypatch) -> None:
+    class AlwaysSpeechVad:
+        def is_speech(self, pcm: bytes, sample_rate: int) -> bool:
+            del pcm, sample_rate
+            return True
+
+    monkeypatch.setattr(endpoint_module.webrtcvad, "Vad", lambda level: AlwaysSpeechVad())
+    vad = WebRtcVad(2, min_rms_db=-30.0)
+
+    quiet = _frame(0, 0.01)
+    loud = _frame(1, 0.1)
+
+    assert vad.is_speech(quiet) is False
+    assert vad.is_speech(loud) is True
 
 
 def test_endpoint_detector_emits_segment_with_pre_roll_and_last_voice_time() -> None:

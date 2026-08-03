@@ -16,9 +16,11 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
 
     assert settings.sample_rate == 16_000
     assert settings.frame_ms == 20
+    assert settings.vad_min_rms_db == -40.0
     assert settings.vad_end_silence_ms == 200
     assert settings.asr_provider == "dashscope"
     assert settings.asr_realtime_enabled is False
+    assert settings.llm_disable_thinking is False
     assert settings.asr_dashscope_api_key is None
     assert settings.asr_dashscope_model == "fun-asr-realtime"
     assert settings.asr_model == "base"
@@ -69,6 +71,16 @@ def test_settings_normalizes_device_values() -> None:
     assert settings.output_device == 4
 
 
+def test_settings_reads_llm_disable_thinking_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_LLM_DISABLE_THINKING", "true")
+
+    settings = Settings(llm_api_key="secret")
+
+    assert settings.llm_disable_thinking is True
+
+
 def test_settings_rejects_vad_incompatible_environment_audio_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -90,3 +102,17 @@ def test_settings_accepts_web_rtc_vad_environment_audio_values(
     assert settings.sample_rate == 16_000
     assert settings.frame_ms == 20
     assert settings.frame_samples == 320
+
+
+def test_settings_accepts_configured_vad_rms_threshold(monkeypatch) -> None:
+    monkeypatch.setenv("VOICE_VAD_MIN_RMS_DB", "-35")
+
+    settings = Settings(llm_api_key="secret")
+
+    assert settings.vad_min_rms_db == -35.0
+
+
+@pytest.mark.parametrize("threshold", [-81.0, 1.0])
+def test_settings_rejects_invalid_vad_rms_threshold(threshold: float) -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm_api_key="secret", vad_min_rms_db=threshold)

@@ -30,11 +30,13 @@ class OpenAICompatibleLLM:
         api_key: str | None = None,
         base_url: str | None = None,
         timeout_seconds: float = 15.0,
+        disable_thinking: bool = False,
         client: Any | None = None,
         clock: Callable[[], int] = monotonic_ns,
     ) -> None:
         self._model = model
         self._system_prompt = system_prompt
+        self._disable_thinking = disable_thinking
         self._clock = clock
         self._owns_client = client is None
         self._client = client if client is not None else AsyncOpenAI(
@@ -55,15 +57,21 @@ class OpenAICompatibleLLM:
         user_text: str,
     ) -> AsyncIterator[TextDelta]:
         """Yield nonempty text deltas from one streamed chat completion."""
-        stream = await self._client.chat.completions.create(
-            model=self._model,
-            messages=[
+        prompt_text = user_text
+        if self._disable_thinking:
+            prompt_text = f"/no_think\n{user_text}"
+        request_kwargs: dict[str, object] = {
+            "model": self._model,
+            "messages": [
                 {"role": "system", "content": self._system_prompt},
-                {"role": "user", "content": user_text},
+                {"role": "user", "content": prompt_text},
             ],
-            stream=True,
-            temperature=0.3,
-        )
+            "stream": True,
+            "temperature": 0.3,
+        }
+        if self._disable_thinking:
+            request_kwargs["extra_body"] = {"enable_thinking": False}
+        stream = await self._client.chat.completions.create(**request_kwargs)
         async for chunk in stream:
             if not chunk.choices:
                 continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+import math
 from typing import Protocol
 
 import numpy as np
@@ -26,14 +27,28 @@ def float32_to_pcm16(samples: np.ndarray) -> bytes:
     return pcm.tobytes()
 
 
+def rms_dbfs(samples: np.ndarray) -> float:
+    """Return the RMS level of normalized audio in decibels relative to full scale."""
+    samples64 = np.asarray(samples, dtype=np.float64)
+    rms = float(np.sqrt(np.mean(np.square(samples64))))
+    if rms <= 0.0:
+        return -120.0
+    return 20.0 * math.log10(rms)
+
+
 class WebRtcVad:
     """Adapter around :mod:`webrtcvad` for pipeline audio frames."""
 
-    def __init__(self, aggressiveness: int) -> None:
+    def __init__(self, aggressiveness: int, min_rms_db: float = -40.0) -> None:
+        if not math.isfinite(min_rms_db) or not -120.0 <= min_rms_db <= 0.0:
+            raise ValueError("min_rms_db must be between -120 and 0 dBFS")
         self._vad = webrtcvad.Vad(aggressiveness)
+        self._min_rms_db = min_rms_db
 
     def is_speech(self, frame: AudioFrame) -> bool:
         """Classify a Config-validated VAD frame as speech or silence."""
+        if rms_dbfs(frame.samples) < self._min_rms_db:
+            return False
         return bool(
             self._vad.is_speech(
                 float32_to_pcm16(frame.samples),
@@ -71,6 +86,11 @@ class EndpointDetector:
     def current_turn_id(self) -> str:
         """Return the id reserved for the current capture turn."""
         return self._turn_id
+
+    @property
+    def speech_active(self) -> bool:
+        """Return whether VAD has confirmed the start of the current segment."""
+        return self._active_samples is not None
 
     def reset(self) -> None:
         """Forget pending and active audio without emitting a segment."""

@@ -113,6 +113,45 @@ class FakePlayback:
         self.cancelled_turns.append(turn_id)
 
 
+async def test_process_turn_cancellation_stops_playback_and_records_interruption(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    llm_started = asyncio.Event()
+
+    class BlockingLlm:
+        async def _stream(self) -> AsyncIterator[TextDelta]:
+            llm_started.set()
+            await asyncio.Event().wait()
+            yield TextDelta("turn-1", "unreachable", received_ns=0)
+
+        def stream_reply(self, turn_id: str, user_text: str) -> AsyncIterator[TextDelta]:
+            return self._stream()
+
+    playback = FakePlayback()
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
+        llm=BlockingLlm(),
+        tts=FakeTts(),
+        playback=playback,
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+    )
+
+    process_task = asyncio.create_task(pipeline.process_turn(_speech()))
+    await llm_started.wait()
+    process_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await process_task
+
+    assert playback.cancelled_turns == ["turn-1"]
+    record = json.loads((tmp_path / "turns.jsonl").read_text(encoding="utf-8"))
+    assert record["error"] == "CancelledError: turn interrupted"
+    assert record["failure_stage"] == "llm"
+    assert "playback_stopped_ns" in record["timestamps_ns"]
+
+
 class FakeStreamingPlayback:
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[AudioBuffer]]] = []

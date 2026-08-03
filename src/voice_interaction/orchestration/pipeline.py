@@ -54,6 +54,7 @@ class VoicePipeline:
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
         self._metadata = dict(metadata or {})
+        self._cancelled_turns: set[str] = set()
 
     async def aclose(self) -> None:
         """Release playback resources owned by this pipeline."""
@@ -67,6 +68,18 @@ class VoicePipeline:
         if not callable(create_session):
             return None
         return create_session(turn_id)
+
+    def cancel_turn(self, turn_id: str) -> None:
+        """Stop playback for ``turn_id`` once, so a new user turn can take over."""
+        if turn_id in self._cancelled_turns:
+            return
+        self._cancelled_turns.add(turn_id)
+        cancel_turn = getattr(self._playback, "cancel_turn", None)
+        if callable(cancel_turn):
+            try:
+                cancel_turn(turn_id)
+            except Exception:
+                pass
 
     async def process_turn(
         self,
@@ -232,19 +245,22 @@ class VoicePipeline:
                 if worker_task is not None:
                     await asyncio.gather(worker_task, return_exceptions=True)
                 raise
+        except asyncio.CancelledError:
+            self.cancel_turn(speech.turn_id)
+            metrics.mark("playback_stopped_ns", self._clock())
+            metrics.error = "CancelledError: turn interrupted"
+            metrics.failure_stage = stage
+            self._metrics_sink.write(metrics)
+            raise
         except Exception as error:
-            cancel_turn = getattr(self._playback, "cancel_turn", None)
-            if callable(cancel_turn):
-                try:
-                    cancel_turn(speech.turn_id)
-                except Exception:
-                    pass
-                metrics.mark("playback_stopped_ns", self._clock())
+            self.cancel_turn(speech.turn_id)
+            metrics.mark("playback_stopped_ns", self._clock())
             metrics.error = f"{type(error).__name__}: {error}"
             metrics.failure_stage = stage
             self._metrics_sink.write(metrics)
             raise
 
+        self._cancelled_turns.discard(speech.turn_id)
         metrics.mark("turn_completed_ns", self._clock())
         self._metrics_sink.write(metrics)
         return metrics

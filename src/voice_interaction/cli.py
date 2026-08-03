@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from typing import Any, Callable
 
 from voice_interaction.asr import DashScopeAsrProvider, FasterWhisperAsr
@@ -52,12 +52,19 @@ def build_parser() -> argparse.ArgumentParser:
 async def listen_for_segment(
     capture: Any,
     endpoint_detector: Any,
+    *,
+    on_speech_started: Callable[[], None] | None = None,
 ) -> SpeechSegment:
     """Listen until ``endpoint_detector`` emits one completed speech segment."""
     frames: AsyncIterator[AudioFrame] = capture.frames()
     try:
         async for frame in frames:
             speech = endpoint_detector.process(frame)
+            if on_speech_started is not None and getattr(
+                endpoint_detector, "speech_active", False
+            ):
+                on_speech_started()
+                on_speech_started = None
             if speech is not None:
                 return speech
     finally:
@@ -82,6 +89,8 @@ async def listen_for_realtime_segment(
     capture: Any,
     endpoint_detector: Any,
     session_factory: Callable[[str], object | None],
+    *,
+    on_speech_started: Callable[[], None] | None = None,
 ) -> tuple[SpeechSegment, Transcript | None]:
     """Capture one segment while optionally streaming frames to cloud ASR."""
     frames: AsyncIterator[AudioFrame] = capture.frames()
@@ -105,6 +114,11 @@ async def listen_for_realtime_segment(
                     session = None
 
             speech = endpoint_detector.process(frame)
+            if on_speech_started is not None and getattr(
+                endpoint_detector, "speech_active", False
+            ):
+                on_speech_started()
+                on_speech_started = None
             if speech is None:
                 continue
 
@@ -123,6 +137,77 @@ async def listen_for_realtime_segment(
             await close()
 
     raise RuntimeError("microphone capture ended before a speech segment was detected")
+
+
+async def process_turn_with_barge_in(
+    pipeline: Any,
+    speech: SpeechSegment,
+    listen_for_interrupt: Callable[
+        [Callable[[], None]], Awaitable[tuple[SpeechSegment, Transcript | None]]
+    ],
+    *,
+    transcript: Transcript | None = None,
+) -> tuple[TurnMetrics | None, tuple[SpeechSegment, Transcript | None] | None]:
+    """Run one reply while listening for a new user segment that interrupts it."""
+    process_kwargs: dict[str, object] = {}
+    if transcript is not None:
+        process_kwargs["transcript"] = transcript
+    process_task = asyncio.create_task(pipeline.process_turn(speech, **process_kwargs))
+
+    # Avoid opening a second microphone stream for turns that finish immediately.
+    await asyncio.sleep(0)
+    if process_task.done():
+        return await process_task, None
+
+    speech_started = asyncio.Event()
+
+    def on_speech_started() -> None:
+        speech_started.set()
+
+    interrupt_task = asyncio.create_task(listen_for_interrupt(on_speech_started))
+    speech_started_task = asyncio.create_task(speech_started.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {process_task, interrupt_task, speech_started_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if process_task in done:
+            interrupt_task.cancel()
+            speech_started_task.cancel()
+            await asyncio.gather(
+                interrupt_task,
+                speech_started_task,
+                return_exceptions=True,
+            )
+            return await process_task, None
+
+        if speech_started_task in done:
+            cancel_turn = getattr(pipeline, "cancel_turn", None)
+            if callable(cancel_turn):
+                cancel_turn(speech.turn_id)
+            process_task.cancel()
+            await asyncio.gather(process_task, return_exceptions=True)
+            interrupted = await interrupt_task
+            return None, interrupted
+
+        interrupted = await interrupt_task
+        process_task.cancel()
+        await asyncio.gather(process_task, return_exceptions=True)
+        cancel_turn = getattr(pipeline, "cancel_turn", None)
+        if callable(cancel_turn):
+            cancel_turn(speech.turn_id)
+        return None, interrupted
+    except BaseException:
+        for task in (process_task, interrupt_task, speech_started_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(
+            process_task,
+            interrupt_task,
+            speech_started_task,
+            return_exceptions=True,
+        )
+        raise
 
 
 def build_pipeline(
@@ -159,6 +244,7 @@ def build_pipeline(
         system_prompt=settings.llm_system_prompt,
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
+        disable_thinking=settings.llm_disable_thinking,
         timeout_seconds=settings.llm_timeout_seconds,
     )
     if settings.tts_provider == "cosyvoice":
@@ -241,7 +327,10 @@ def build_pipeline(
 def build_endpoint_detector(settings: Settings) -> EndpointDetector:
     """Create the configured WebRTC VAD endpoint detector."""
     return EndpointDetector(
-        vad=WebRtcVad(settings.vad_aggressiveness),
+        vad=WebRtcVad(
+            settings.vad_aggressiveness,
+            min_rms_db=settings.vad_min_rms_db,
+        ),
         start_frames=settings.vad_start_frames,
         end_silence_frames=settings.vad_end_silence_ms // settings.frame_ms,
         pre_roll_frames=settings.vad_pre_roll_ms // settings.frame_ms,
@@ -324,7 +413,8 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
     try:
         endpoint_detector = build_endpoint_detector(settings)
         completed = 0
-        while turns is None or completed < turns:
+        pending_turn: tuple[SpeechSegment, Transcript | None] | None = None
+        while pending_turn is not None or turns is None or completed < turns:
             completed += 1
             reply_started = False
             print("请说话...")
@@ -337,7 +427,10 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
                 )
                 if callable(candidate_factory):
                     realtime_factory = candidate_factory
-            if realtime_factory is None:
+            if pending_turn is not None:
+                speech, realtime_transcript = pending_turn
+                pending_turn = None
+            elif realtime_factory is None:
                 speech = await listen_for_segment(capture, endpoint_detector)
                 realtime_transcript = None
             else:
@@ -348,13 +441,36 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
                 )
             print("识别和回复中...")
             try:
-                if realtime_transcript is None:
-                    metrics = await pipeline.process_turn(speech)
-                else:
-                    metrics = await pipeline.process_turn(
-                        speech,
-                        transcript=realtime_transcript,
+                async def listen_for_interrupt(
+                    on_speech_started: Callable[[], None],
+                ) -> tuple[
+                    SpeechSegment, Transcript | None
+                ]:
+                    interrupt_endpoint = build_endpoint_detector(settings)
+                    if realtime_factory is None:
+                        interrupted_speech = await listen_for_segment(
+                            capture,
+                            interrupt_endpoint,
+                            on_speech_started=on_speech_started,
+                        )
+                        return interrupted_speech, None
+                    return await listen_for_realtime_segment(
+                        capture,
+                        interrupt_endpoint,
+                        realtime_factory,
+                        on_speech_started=on_speech_started,
                     )
+
+                metrics, interrupted = await process_turn_with_barge_in(
+                    pipeline,
+                    speech,
+                    listen_for_interrupt,
+                    transcript=realtime_transcript,
+                )
+                if interrupted is not None:
+                    print()
+                    pending_turn = interrupted
+                    continue
             except Exception as error:
                 if str(error) == "ASR returned empty transcript":
                     print("本轮没有识别到清晰语音，请再说一次。")
