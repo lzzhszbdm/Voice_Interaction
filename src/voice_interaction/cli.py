@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from voice_interaction.asr import DashScopeAsrProvider, FasterWhisperAsr
 from voice_interaction.audio import MicrophoneCapture, Playback, list_devices
+from voice_interaction.conversation import ConversationContext
 from voice_interaction.config import Settings
 from voice_interaction.events import AudioFrame, SpeechSegment, TextDelta, Transcript
 from voice_interaction.llm import LlmProvider, OpenAICompatibleLLM
@@ -287,6 +288,10 @@ def build_pipeline(
             "'edge_tts', or 'piper'."
         )
     playback = Playback(output_device=settings.output_device)
+    context = ConversationContext(
+        max_turns=settings.llm_history_turns,
+        max_chars=settings.llm_history_max_chars,
+    )
     pipeline = VoicePipeline(
         asr=asr,
         llm=llm,
@@ -312,7 +317,9 @@ def build_pipeline(
             "tts_voice": settings.tts_cosyvoice_voice
             if settings.tts_provider == "cosyvoice"
             else None,
+            "conversation_id": context.conversation_id,
         },
+        context=context,
         on_transcript=on_transcript,
         on_reply_delta=on_reply_delta,
     )

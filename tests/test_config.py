@@ -21,6 +21,8 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.asr_provider == "dashscope"
     assert settings.asr_realtime_enabled is False
     assert settings.llm_disable_thinking is False
+    assert settings.llm_history_turns == 8
+    assert settings.llm_history_max_chars == 8_000
     assert settings.asr_dashscope_api_key is None
     assert settings.asr_dashscope_model == "fun-asr-realtime"
     assert settings.asr_model == "base"
@@ -79,6 +81,32 @@ def test_settings_reads_llm_disable_thinking_from_environment(
     settings = Settings(llm_api_key="secret")
 
     assert settings.llm_disable_thinking is True
+
+
+def test_settings_reads_llm_history_limits_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_LLM_HISTORY_TURNS", "3")
+    monkeypatch.setenv("VOICE_LLM_HISTORY_MAX_CHARS", "1200")
+
+    settings = Settings(llm_api_key="secret")
+
+    assert settings.llm_history_turns == 3
+    assert settings.llm_history_max_chars == 1200
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("llm_history_turns", 0),
+        ("llm_history_turns", -1),
+        ("llm_history_max_chars", 0),
+        ("llm_history_max_chars", -1),
+    ],
+)
+def test_settings_rejects_nonpositive_llm_history_limits(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_api_key="secret", **{field: value})
 
 
 def test_settings_rejects_vad_incompatible_environment_audio_values(

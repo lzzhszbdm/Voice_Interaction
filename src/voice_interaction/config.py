@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     llm_model: str = "qwen-flash"
     llm_system_prompt: str = "你是机器人语音助手。回答应直接、口语化，通常不超过三句话。"
     llm_disable_thinking: bool = False
+    llm_history_turns: int = Field(default=8, ge=1)
+    llm_history_max_chars: int = Field(default=8_000, ge=1)
     llm_timeout_seconds: float = Field(default=15, gt=0)
 
     piper_model: Path = Path("models/piper/zh_CN-huayan-medium.onnx")

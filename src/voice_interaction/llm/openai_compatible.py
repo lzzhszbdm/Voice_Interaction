@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from time import monotonic_ns
 from typing import Any
 
@@ -55,6 +55,8 @@ class OpenAICompatibleLLM:
         self,
         turn_id: str,
         user_text: str,
+        *,
+        history: Sequence[Mapping[str, str]] | None = None,
     ) -> AsyncIterator[TextDelta]:
         """Yield nonempty text deltas from one streamed chat completion."""
         prompt_text = user_text
@@ -64,6 +66,7 @@ class OpenAICompatibleLLM:
             "model": self._model,
             "messages": [
                 {"role": "system", "content": self._system_prompt},
+                *(dict(message) for message in (history or ())),
                 {"role": "user", "content": prompt_text},
             ],
             "stream": True,

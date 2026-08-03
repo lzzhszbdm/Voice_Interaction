@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from voice_interaction.conversation import ConversationContext
 from voice_interaction.events import AudioBuffer, SpeechSegment, TextDelta, Transcript
 from voice_interaction.metrics import JsonlMetricsSink
 
@@ -38,14 +39,20 @@ class FakeAsr:
 class FakeLlm:
     def __init__(self, deltas: list[TextDelta]) -> None:
         self.deltas = deltas
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple[str, str, list[dict[str, str]]]] = []
 
     async def _stream(self) -> AsyncIterator[TextDelta]:
         for delta in self.deltas:
             yield delta
 
-    def stream_reply(self, turn_id: str, user_text: str) -> AsyncIterator[TextDelta]:
-        self.calls.append((turn_id, user_text))
+    def stream_reply(
+        self,
+        turn_id: str,
+        user_text: str,
+        *,
+        history=None,
+    ) -> AsyncIterator[TextDelta]:
+        self.calls.append((turn_id, user_text, list(history or ())))
         return self._stream()
 
 
@@ -119,6 +126,7 @@ async def test_process_turn_cancellation_stops_playback_and_records_interruption
     from voice_interaction.orchestration.pipeline import VoicePipeline
 
     llm_started = asyncio.Event()
+    context = ConversationContext(conversation_id="conversation-cancelled")
 
     class BlockingLlm:
         async def _stream(self) -> AsyncIterator[TextDelta]:
@@ -126,7 +134,13 @@ async def test_process_turn_cancellation_stops_playback_and_records_interruption
             await asyncio.Event().wait()
             yield TextDelta("turn-1", "unreachable", received_ns=0)
 
-        def stream_reply(self, turn_id: str, user_text: str) -> AsyncIterator[TextDelta]:
+        def stream_reply(
+            self,
+            turn_id: str,
+            user_text: str,
+            *,
+            history=None,
+        ) -> AsyncIterator[TextDelta]:
             return self._stream()
 
     playback = FakePlayback()
@@ -136,6 +150,7 @@ async def test_process_turn_cancellation_stops_playback_and_records_interruption
         tts=FakeTts(),
         playback=playback,
         metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        context=context,
     )
 
     process_task = asyncio.create_task(pipeline.process_turn(_speech()))
@@ -150,6 +165,68 @@ async def test_process_turn_cancellation_stops_playback_and_records_interruption
     assert record["error"] == "CancelledError: turn interrupted"
     assert record["failure_stage"] == "llm"
     assert "playback_stopped_ns" in record["timestamps_ns"]
+    assert context.messages() == []
+
+
+async def test_successful_turns_send_previous_history_and_commit_it(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    context = ConversationContext(conversation_id="conversation-test")
+    asr = FakeAsr(Transcript("turn-1", "I am Li.", "en", 1.0, completed_ns=80))
+    llm = FakeLlm([TextDelta("turn-1", "Hello, Li.", received_ns=0)])
+    pipeline = VoicePipeline(
+        asr=asr,
+        llm=llm,
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        context=context,
+    )
+
+    await pipeline.process_turn(_speech())
+    asr.transcript = Transcript(
+        "turn-1", "What is my name?", "en", 1.0, completed_ns=80
+    )
+    llm.deltas = [TextDelta("turn-1", "You are Li.", received_ns=0)]
+    metrics = await pipeline.process_turn(_speech())
+
+    assert llm.calls[0] == ("turn-1", "I am Li.", [])
+    assert llm.calls[1] == (
+        "turn-1",
+        "What is my name?",
+        [
+            {"role": "user", "content": "I am Li."},
+            {"role": "assistant", "content": "Hello, Li."},
+        ],
+    )
+    assert context.messages() == [
+        {"role": "user", "content": "I am Li."},
+        {"role": "assistant", "content": "Hello, Li."},
+        {"role": "user", "content": "What is my name?"},
+        {"role": "assistant", "content": "You are Li."},
+    ]
+    assert metrics.metadata["conversation_id"] == "conversation-test"
+
+
+async def test_empty_assistant_reply_does_not_commit_context(tmp_path: Path) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    context = ConversationContext(conversation_id="conversation-empty")
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "Hello", "en", 1.0, completed_ns=80)),
+        llm=FakeLlm([]),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        context=context,
+    )
+
+    with pytest.raises(RuntimeError, match="LLM returned empty reply"):
+        await pipeline.process_turn(_speech())
+
+    assert context.messages() == []
 
 
 class FakeStreamingPlayback:
@@ -219,7 +296,7 @@ async def test_process_turn_streams_complete_sentences_to_tts_and_playback(
 
     assert len(asr.calls) == 1
     assert asr.calls[0] is speech
-    assert llm.calls == [("turn-1", "What happened?")]
+    assert llm.calls == [("turn-1", "What happened?", [])]
     assert tts.calls == [("turn-1", "Hello."), ("turn-1", " World!")]
     assert [audio.turn_id for audio in playback.calls] == ["turn-1", "turn-1"]
     assert metrics.transcript == "What happened?"
@@ -475,6 +552,7 @@ async def test_process_turn_records_error_before_reraising_provider_failure(
     from voice_interaction.orchestration.pipeline import VoicePipeline
 
     metrics_path = tmp_path / "turns.jsonl"
+    context = ConversationContext(conversation_id="conversation-tts-failure")
     pipeline = VoicePipeline(
         asr=FakeAsr(Transcript("turn-1", "Hello", "en", 0.99, completed_ns=80)),
         llm=FakeLlm([TextDelta("turn-1", "Reply.", received_ns=0)]),
@@ -482,6 +560,7 @@ async def test_process_turn_records_error_before_reraising_provider_failure(
         playback=FakePlayback(),
         metrics_sink=JsonlMetricsSink(metrics_path),
         clock=FakeClock(101, 102, 103, 104),
+        context=context,
     )
 
     with pytest.raises(RuntimeError, match="piper unavailable"):
@@ -493,6 +572,7 @@ async def test_process_turn_records_error_before_reraising_provider_failure(
     assert record["reply_text"] == "Reply."
     assert record["error"] == "RuntimeError: piper unavailable"
     assert pipeline._playback.cancelled_turns == ["turn-1"]
+    assert context.messages() == []
 
 
 async def test_process_turn_rejects_empty_asr_transcript_before_downstream_stages(

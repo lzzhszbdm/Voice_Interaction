@@ -181,3 +181,39 @@ async def test_stream_reply_adds_no_think_only_when_configured(
     assert FakeAsyncOpenAI.completions.calls[0]["extra_body"] == {
         "enable_thinking": False,
     }
+
+
+async def test_stream_reply_inserts_history_before_current_user_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voice_interaction.llm import openai_compatible
+
+    FakeAsyncOpenAI.completions = FakeCompletions(FakeStream(["ok"]))
+    monkeypatch.setattr(openai_compatible, "AsyncOpenAI", FakeAsyncOpenAI)
+    provider = openai_compatible.OpenAICompatibleLLM(
+        model="fast-model",
+        system_prompt="Reply briefly.",
+        disable_thinking=True,
+    )
+
+    [
+        delta
+        async for delta in provider.stream_reply(
+            "turn-2",
+            "What is my name?",
+            history=[
+                {"role": "user", "content": "My name is Li."},
+                {"role": "assistant", "content": "Hello, Li."},
+            ],
+        )
+    ]
+
+    assert FakeAsyncOpenAI.completions.calls[0]["messages"] == [
+        {"role": "system", "content": "Reply briefly."},
+        {"role": "user", "content": "My name is Li."},
+        {"role": "assistant", "content": "Hello, Li."},
+        {"role": "user", "content": "/no_think\nWhat is my name?"},
+    ]
+    assert FakeAsyncOpenAI.completions.calls[0]["extra_body"] == {
+        "enable_thinking": False,
+    }

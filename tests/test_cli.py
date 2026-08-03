@@ -566,6 +566,7 @@ def test_build_pipeline_selects_configured_asr_and_tts_providers(
     tmp_path,
 ) -> None:
     import voice_interaction.cli as cli
+    from voice_interaction.conversation import ConversationContext
 
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -618,11 +619,16 @@ def test_build_pipeline_selects_configured_asr_and_tts_providers(
     )
 
     _, pipeline, _ = cli.build_pipeline(settings)
+    _, second_pipeline, _ = cli.build_pipeline(settings)
 
     assert pipeline["asr"].__class__ is FasterWhisper
     assert pipeline["tts"].__class__ is Piper
     assert pipeline["max_reply_chunk_chars"] == 16
-    assert calls == [
+    assert isinstance(pipeline["context"], ConversationContext)
+    assert pipeline["context"].conversation_id != second_pipeline["context"].conversation_id
+    assert pipeline["context"].conversation_id.startswith("conversation-")
+    assert pipeline["metadata"]["conversation_id"] == pipeline["context"].conversation_id
+    expected_provider_calls = [
         (
             "FasterWhisper",
             {
@@ -643,6 +649,7 @@ def test_build_pipeline_selects_configured_asr_and_tts_providers(
             },
         ),
     ]
+    assert calls == expected_provider_calls * 2
 
 
 def test_build_pipeline_uses_new_default_providers(

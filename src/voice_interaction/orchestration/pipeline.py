@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from time import monotonic_ns
 
 from voice_interaction.asr.base import AsrProvider
+from voice_interaction.conversation import ConversationContext
 from voice_interaction.events import AudioBuffer, SpeechSegment, TextDelta, Transcript
 from voice_interaction.llm.base import LlmProvider
 from voice_interaction.metrics import JsonlMetricsSink, TurnMetrics
@@ -36,6 +37,7 @@ class VoicePipeline:
         on_transcript: Callable[[Transcript], None] | None = None,
         on_reply_delta: Callable[[TextDelta], None] | None = None,
         metadata: Mapping[str, object] | None = None,
+        context: ConversationContext | None = None,
     ) -> None:
         self._asr = asr
         self._llm = llm
@@ -53,7 +55,9 @@ class VoicePipeline:
         self._clock = clock
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
+        self._context = context or ConversationContext()
         self._metadata = dict(metadata or {})
+        self._metadata["conversation_id"] = self._context.conversation_id
         self._cancelled_turns: set[str] = set()
 
     async def aclose(self) -> None:
@@ -68,6 +72,11 @@ class VoicePipeline:
         if not callable(create_session):
             return None
         return create_session(turn_id)
+
+    @property
+    def conversation_id(self) -> str:
+        """Return the ID shared by all turns processed by this pipeline."""
+        return self._context.conversation_id
 
     def cancel_turn(self, turn_id: str) -> None:
         """Stop playback for ``turn_id`` once, so a new user turn can take over."""
@@ -129,6 +138,7 @@ class VoicePipeline:
             llm_request_ns = self._clock()
             metrics.mark("llm_request_started_ns", llm_request_ns)
             metrics.mark("llm_request_ns", llm_request_ns)
+            history = self._context.messages()
             received_first_token = False
             received_first_audio = False
             started_playback = False
@@ -193,7 +203,11 @@ class VoicePipeline:
                 flush_timer_task = None
 
             try:
-                async for delta in self._llm.stream_reply(speech.turn_id, transcript.text):
+                async for delta in self._llm.stream_reply(
+                    speech.turn_id,
+                    transcript.text,
+                    history=history,
+                ):
                     self._require_matching_turn_id("LLM delta", delta.turn_id, speech.turn_id)
                     if delta.text and not received_first_token:
                         first_token_ns = self._clock()
@@ -238,6 +252,8 @@ class VoicePipeline:
                 if sentence_queue is not None and worker_task is not None:
                     await enqueue_sentences([sentence_end])
                     await worker_task
+                if not metrics.reply_text.strip():
+                    raise RuntimeError("LLM returned empty reply")
             except BaseException:
                 await cancel_flush_timer()
                 if worker_task is not None and not worker_task.done():
@@ -263,6 +279,7 @@ class VoicePipeline:
         self._cancelled_turns.discard(speech.turn_id)
         metrics.mark("turn_completed_ns", self._clock())
         self._metrics_sink.write(metrics)
+        self._context.commit(metrics.transcript, metrics.reply_text)
         return metrics
 
     async def _speak_sentence(
