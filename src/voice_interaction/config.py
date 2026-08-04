@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     speaker_enabled: bool = True
     speaker_max_speakers: int = Field(default=4, ge=1, le=4)
     speaker_match_threshold: float = Field(default=0.72, ge=0, le=1)
+    speaker_new_speaker_confirmations: int = Field(default=2, ge=2, le=3)
     speaker_min_speech_ms: int = Field(default=800, ge=1)
     speaker_device: str = "cpu"
     speaker_model_source: str = "speechbrain/spkrec-ecapa-voxceleb"

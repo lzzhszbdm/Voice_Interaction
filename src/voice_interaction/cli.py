@@ -381,6 +381,7 @@ def build_pipeline(
         speaker_directory = SpeakerDirectory(
             max_speakers=settings.speaker_max_speakers,
             match_threshold=settings.speaker_match_threshold,
+            new_speaker_confirmations=settings.speaker_new_speaker_confirmations,
         )
         speaker_resolver = EcapaSpeakerResolver(
             directory=speaker_directory,

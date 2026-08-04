@@ -974,6 +974,7 @@ def test_build_pipeline_configures_one_shared_speaker_directory(
         speaker_enabled=True,
         speaker_max_speakers=3,
         speaker_match_threshold=0.81,
+        speaker_new_speaker_confirmations=3,
         speaker_min_speech_ms=900,
         speaker_device="cpu",
         speaker_model_source="test/ecapa",
@@ -988,6 +989,7 @@ def test_build_pipeline_configures_one_shared_speaker_directory(
     directory = resolver_kwargs["directory"]
     assert isinstance(directory, SpeakerDirectory)
     assert resolver_kwargs["device"] == "cpu"
+    assert directory.new_speaker_confirmations == 3
     assert resolver_kwargs["min_speech_ms"] == 900
     assert resolver_kwargs["model_source"] == "test/ecapa"
     assert resolver_kwargs["model_dir"] == tmp_path / "speaker-model"

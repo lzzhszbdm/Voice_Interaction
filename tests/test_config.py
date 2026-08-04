@@ -26,6 +26,7 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.speaker_enabled is True
     assert settings.speaker_max_speakers == 4
     assert settings.speaker_match_threshold == 0.72
+    assert settings.speaker_new_speaker_confirmations == 2
     assert settings.speaker_min_speech_ms == 800
     assert settings.speaker_device == "cpu"
     assert settings.asr_dashscope_api_key is None
@@ -119,6 +120,7 @@ def test_settings_reads_speaker_options_from_environment(
     monkeypatch.setenv("VOICE_SPEAKER_ENABLED", "false")
     monkeypatch.setenv("VOICE_SPEAKER_MAX_SPEAKERS", "3")
     monkeypatch.setenv("VOICE_SPEAKER_MATCH_THRESHOLD", "0.81")
+    monkeypatch.setenv("VOICE_SPEAKER_NEW_SPEAKER_CONFIRMATIONS", "3")
     monkeypatch.setenv("VOICE_SPEAKER_MIN_SPEECH_MS", "900")
     monkeypatch.setenv("VOICE_SPEAKER_DEVICE", "cuda")
 
@@ -127,6 +129,7 @@ def test_settings_reads_speaker_options_from_environment(
     assert settings.speaker_enabled is False
     assert settings.speaker_max_speakers == 3
     assert settings.speaker_match_threshold == 0.81
+    assert settings.speaker_new_speaker_confirmations == 3
     assert settings.speaker_min_speech_ms == 900
     assert settings.speaker_device == "cuda"
 
@@ -150,6 +153,8 @@ def test_settings_rejects_nonpositive_llm_history_limits(field: str, value: int)
     [
         ("speaker_max_speakers", 0),
         ("speaker_max_speakers", 5),
+        ("speaker_new_speaker_confirmations", 1),
+        ("speaker_new_speaker_confirmations", 4),
         ("speaker_min_speech_ms", 0),
         ("speaker_match_threshold", -0.1),
         ("speaker_match_threshold", 1.1),

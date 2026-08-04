@@ -131,10 +131,15 @@ class FakeSpeakerResolver:
     async def identify(self, speech: SpeechSegment) -> SpeakerAttribution:
         self.calls.append(speech)
         attribution = next(self.attributions)
-        self.directory.identify_or_create(
+        directory_result = self.directory.identify_or_create(
             np.eye(4, dtype=np.float32)[self._embedding_index],
             turn_id=speech.turn_id,
         )
+        if directory_result.speaker_id == "unknown":
+            self.directory.identify_or_create(
+                np.eye(4, dtype=np.float32)[self._embedding_index],
+                turn_id=speech.turn_id,
+            )
         self._embedding_index += 1
         return attribution
 

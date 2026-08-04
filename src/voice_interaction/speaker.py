@@ -85,6 +85,16 @@ class SpeakerProfile:
     last_seen_turn_id: str
 
 
+@dataclass(slots=True)
+class _SpeakerCandidate:
+    """A possible new speaker awaiting a second confirming segment."""
+
+    embedding_centroid: Embedding
+    sample_count: int
+    first_seen_turn_id: str
+    last_seen_turn_id: str
+
+
 class SpeakerResolver(Protocol):
     """Identify the anonymous speaker for one completed speech segment."""
 
@@ -106,6 +116,7 @@ class SpeakerDirectory:
         *,
         max_speakers: int = _MAX_SUPPORTED_SPEAKERS,
         match_threshold: float = 0.72,
+        new_speaker_confirmations: int = 2,
     ) -> None:
         if (
             isinstance(max_speakers, bool)
@@ -113,15 +124,28 @@ class SpeakerDirectory:
             or not 1 <= max_speakers <= _MAX_SUPPORTED_SPEAKERS
         ):
             raise ValueError("max_speakers must be an integer between 1 and 4")
+        if (
+            isinstance(new_speaker_confirmations, bool)
+            or not isinstance(new_speaker_confirmations, int)
+            or not 2 <= new_speaker_confirmations <= 3
+        ):
+            raise ValueError("new_speaker_confirmations must be an integer between 2 and 3")
         self._max_speakers = max_speakers
         self._match_threshold = _validate_probability(
             match_threshold, "match_threshold"
         )
+        self._new_speaker_confirmations = new_speaker_confirmations
         self._profiles: list[SpeakerProfile] = []
+        self._candidates: list[_SpeakerCandidate] = []
 
     @property
     def participant_count(self) -> int:
         return len(self._profiles)
+
+    @property
+    def new_speaker_confirmations(self) -> int:
+        """Return the number of segments required to confirm a new speaker."""
+        return self._new_speaker_confirmations
 
     def participants(self) -> list[SpeakerProfile]:
         """Return detached profiles so callers cannot mutate directory state."""
@@ -172,16 +196,78 @@ class SpeakerDirectory:
                 is_new_speaker=False,
             )
 
-        if confidence < self._match_threshold or len(self._profiles) >= self._max_speakers:
+        if confidence < self._match_threshold:
             return _unknown_attribution()
 
+        best_candidate: _SpeakerCandidate | None = None
+        best_candidate_similarity = -1.0
+        for candidate in self._candidates:
+            similarity = _cosine_similarity(vector, candidate.embedding_centroid)
+            if similarity > best_candidate_similarity:
+                best_candidate = candidate
+                best_candidate_similarity = similarity
+
+        if (
+            best_candidate is not None
+            and best_candidate_similarity >= self._match_threshold
+        ):
+            best_candidate.embedding_centroid = (
+                best_candidate.embedding_centroid * 0.8 + vector * 0.2
+            ).astype(np.float32)
+            best_candidate.sample_count += 1
+            best_candidate.last_seen_turn_id = turn_id
+            if best_candidate.sample_count < self._new_speaker_confirmations:
+                return _unknown_attribution()
+            if len(self._profiles) >= self._max_speakers:
+                return _unknown_attribution()
+
+            self._candidates.remove(best_candidate)
+            return self._create_profile(
+                best_candidate.embedding_centroid,
+                turn_id=turn_id,
+                confidence=min(best_candidate_similarity, confidence),
+                sample_count=best_candidate.sample_count,
+                first_seen_turn_id=best_candidate.first_seen_turn_id,
+            )
+
+        if len(self._profiles) == 0:
+            return self._create_profile(
+                vector,
+                turn_id=turn_id,
+                confidence=confidence,
+                sample_count=1,
+                first_seen_turn_id=turn_id,
+            )
+
+        if len(self._profiles) + len(self._candidates) >= self._max_speakers:
+            return _unknown_attribution()
+
+        self._candidates.append(
+            _SpeakerCandidate(
+                embedding_centroid=vector,
+                sample_count=1,
+                first_seen_turn_id=turn_id,
+                last_seen_turn_id=turn_id,
+            )
+        )
+        return _unknown_attribution()
+
+    def _create_profile(
+        self,
+        embedding: Embedding,
+        *,
+        turn_id: str,
+        confidence: float,
+        sample_count: int,
+        first_seen_turn_id: str,
+    ) -> SpeakerAttribution:
         index = len(self._profiles)
         profile = SpeakerProfile(
             speaker_id=f"speaker-{index}",
             display_name=_SPEAKER_LABELS[index],
-            embedding_centroid=vector,
-            sample_count=1,
-            first_seen_turn_id=turn_id,
+            embedding_centroid=embedding.copy(),
+            sample_count=sample_count,
+            first_seen_turn_id=first_seen_turn_id,
             last_seen_turn_id=turn_id,
         )
         self._profiles.append(profile)
@@ -208,6 +294,7 @@ class SpeakerDirectory:
     def clear(self) -> None:
         """Forget all speaker identities for this process."""
         self._profiles.clear()
+        self._candidates.clear()
 
 
 def _unknown_attribution() -> SpeakerAttribution:

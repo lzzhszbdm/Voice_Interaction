@@ -43,10 +43,13 @@ def test_directory_assigns_stable_anonymous_labels_and_caps_participants() -> No
 
     first = directory.identify_or_create(_embedding(1, 0, 0), turn_id="turn-1")
     same = directory.identify_or_create(_embedding(0.99, 0.01, 0), turn_id="turn-2")
-    second = directory.identify_or_create(_embedding(0, 1, 0), turn_id="turn-3")
-    third = directory.identify_or_create(_embedding(0, 0, 1), turn_id="turn-4")
-    fourth = directory.identify_or_create(_embedding(-1, 0, 0), turn_id="turn-5")
-    unknown = directory.identify_or_create(_embedding(0, -1, 0), turn_id="turn-6")
+    directory.identify_or_create(_embedding(0, 1, 0), turn_id="turn-3")
+    second = directory.identify_or_create(_embedding(0, 1, 0), turn_id="turn-4")
+    directory.identify_or_create(_embedding(0, 0, 1), turn_id="turn-5")
+    third = directory.identify_or_create(_embedding(0, 0, 1), turn_id="turn-6")
+    directory.identify_or_create(_embedding(-1, 0, 0), turn_id="turn-7")
+    fourth = directory.identify_or_create(_embedding(-1, 0, 0), turn_id="turn-8")
+    unknown = directory.identify_or_create(_embedding(0, -1, 0), turn_id="turn-9")
 
     assert (first.speaker_id, first.display_name, first.is_new_speaker) == (
         "speaker-0",
@@ -86,6 +89,22 @@ def test_directory_updates_only_a_matched_profile_centroid() -> None:
     assert profile.sample_count == 2
     assert profile.first_seen_turn_id == "turn-1"
     assert profile.last_seen_turn_id == "turn-2"
+
+
+def test_directory_requires_confirmation_before_creating_another_speaker() -> None:
+    directory = SpeakerDirectory(max_speakers=2, match_threshold=0.72)
+
+    first = directory.identify_or_create(_embedding(1, 0), turn_id="turn-1")
+    first_candidate = directory.identify_or_create(
+        _embedding(0, 1), turn_id="turn-2"
+    )
+    confirmed = directory.identify_or_create(_embedding(0, 1), turn_id="turn-3")
+
+    assert first.speaker_id == "speaker-0"
+    assert first_candidate.speaker_id == "unknown"
+    assert confirmed.speaker_id == "speaker-1"
+    assert confirmed.is_new_speaker is True
+    assert directory.participant_count == 2
 
 
 def test_directory_does_not_update_profile_for_low_confidence_match() -> None:
