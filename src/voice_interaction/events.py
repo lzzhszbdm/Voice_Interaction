@@ -110,6 +110,10 @@ class Transcript:
     language_probability: float | None
     completed_ns: int
     timings_ns: dict[str, int] = field(default_factory=dict)
+    speaker_id: str | None = None
+    speaker_confidence: float | None = None
+    speaker_label: str | None = None
+    speaker_is_new: bool | None = None
 
     def __post_init__(self) -> None:
         _validate_turn_id(self.turn_id)
@@ -120,6 +124,25 @@ class Transcript:
             if not isinstance(name, str) or not name.strip():
                 raise ValueError("timing names must be nonblank strings")
             _validate_timestamp(timestamp_ns, name)
+        if self.speaker_id is not None and (
+            not isinstance(self.speaker_id, str) or not self.speaker_id.strip()
+        ):
+            raise ValueError("speaker_id must be a nonblank string or None")
+        if self.speaker_label is not None and (
+            not isinstance(self.speaker_label, str) or not self.speaker_label.strip()
+        ):
+            raise ValueError("speaker_label must be a nonblank string or None")
+        if self.speaker_confidence is not None:
+            if isinstance(self.speaker_confidence, bool) or not isinstance(
+                self.speaker_confidence, (int, float)
+            ):
+                raise ValueError("speaker_confidence must be between 0 and 1")
+            if not 0.0 <= float(self.speaker_confidence) <= 1.0:
+                raise ValueError("speaker_confidence must be between 0 and 1")
+        if self.speaker_is_new is not None and not isinstance(
+            self.speaker_is_new, bool
+        ):
+            raise ValueError("speaker_is_new must be a boolean or None")
 
 
 @dataclass(frozen=True, slots=True)

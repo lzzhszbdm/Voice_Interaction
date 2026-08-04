@@ -12,6 +12,8 @@ class ConversationTurn:
 
     user_text: str
     assistant_text: str
+    speaker_id: str | None = None
+    speaker_label: str | None = None
 
 
 class ConversationContext:
@@ -43,18 +45,37 @@ class ConversationContext:
             {"role": role, "content": content}
             for turn in self._turns
             for role, content in (
-                ("user", turn.user_text),
+                ("user", self._format_user_text(turn)),
                 ("assistant", turn.assistant_text),
             )
         ]
 
-    def commit(self, user_text: str, assistant_text: str) -> None:
+    def commit(
+        self,
+        user_text: str,
+        assistant_text: str,
+        *,
+        speaker_id: str | None = None,
+        speaker_label: str | None = None,
+    ) -> None:
         """Append one complete turn and remove oldest complete turns as needed."""
         if not isinstance(user_text, str) or not user_text.strip():
             raise ValueError("user_text must be a nonblank string")
         if not isinstance(assistant_text, str) or not assistant_text.strip():
             raise ValueError("assistant_text must be a nonblank string")
-        self._turns.append(ConversationTurn(user_text, assistant_text))
+        if speaker_id is not None and (
+            not isinstance(speaker_id, str) or not speaker_id.strip()
+        ):
+            raise ValueError("speaker_id must be a nonblank string or None")
+        if speaker_label is not None and (
+            not isinstance(speaker_label, str) or not speaker_label.strip()
+        ):
+            raise ValueError("speaker_label must be a nonblank string or None")
+        if speaker_id is not None and speaker_label is None:
+            raise ValueError("speaker_label is required when speaker_id is set")
+        self._turns.append(
+            ConversationTurn(user_text, assistant_text, speaker_id, speaker_label)
+        )
         self._turns = self._turns[-self._max_turns :]
         while self._turns and self._history_chars() > self._max_chars:
             self._turns.pop(0)
@@ -64,4 +85,13 @@ class ConversationContext:
         self._turns.clear()
 
     def _history_chars(self) -> int:
-        return sum(len(turn.user_text) + len(turn.assistant_text) for turn in self._turns)
+        return sum(
+            len(self._format_user_text(turn)) + len(turn.assistant_text)
+            for turn in self._turns
+        )
+
+    @staticmethod
+    def _format_user_text(turn: ConversationTurn) -> str:
+        if turn.speaker_label is None:
+            return turn.user_text
+        return f"[{turn.speaker_label}] {turn.user_text}"

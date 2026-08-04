@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable
+from dataclasses import replace
+from time import monotonic_ns
 from typing import Any, Callable
 
 from voice_interaction.asr import DashScopeAsrProvider, FasterWhisperAsr
@@ -16,8 +18,15 @@ from voice_interaction.events import AudioFrame, SpeechSegment, TextDelta, Trans
 from voice_interaction.llm import LlmProvider, OpenAICompatibleLLM
 from voice_interaction.metrics import JsonlMetricsSink, TurnMetrics
 from voice_interaction.orchestration import VoicePipeline
+from voice_interaction.speaker import (
+    EcapaSpeakerResolver,
+    SpeakerAttribution,
+    SpeakerDirectory,
+    SpeakerResolver,
+)
 from voice_interaction.tts import (
     DashScopeCosyVoiceTts,
+    DashScopeCosyVoiceWsTts,
     EdgeTts,
     PiperTts,
     SherpaOnnxTts,
@@ -86,16 +95,31 @@ async def _cancel_realtime_session(session: object) -> None:
         pass
 
 
+async def _identify_speaker_or_unknown(
+    resolver: SpeakerResolver,
+    speech: SpeechSegment,
+) -> SpeakerAttribution:
+    """Keep an optional speaker model failure from discarding ASR output."""
+    try:
+        return await resolver.identify(speech)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return SpeakerAttribution("unknown", "Unknown speaker", 0.0, False)
+
+
 async def listen_for_realtime_segment(
     capture: Any,
     endpoint_detector: Any,
     session_factory: Callable[[str], object | None],
     *,
     on_speech_started: Callable[[], None] | None = None,
+    speaker_resolver: SpeakerResolver | None = None,
 ) -> tuple[SpeechSegment, Transcript | None]:
     """Capture one segment while optionally streaming frames to cloud ASR."""
     frames: AsyncIterator[AudioFrame] = capture.frames()
     session: object | None = None
+    speaker_task: asyncio.Task[SpeakerAttribution] | None = None
     try:
         try:
             session = session_factory(endpoint_detector.current_turn_id)
@@ -126,11 +150,47 @@ async def listen_for_realtime_segment(
             transcript: Transcript | None = None
             if session is not None:
                 try:
-                    transcript = await session.finish()
+                    asr_task = asyncio.create_task(session.finish())
+                    speaker_started_ns: int | None = None
+                    if speaker_resolver is not None:
+                        speaker_started_ns = monotonic_ns()
+                        speaker_task = asyncio.create_task(
+                            _identify_speaker_or_unknown(speaker_resolver, speech)
+                        )
+                    if speaker_task is None:
+                        transcript = await asr_task
+                    else:
+                        transcript, attribution = await asyncio.gather(
+                            asr_task,
+                            speaker_task,
+                        )
+                        timings_ns = dict(transcript.timings_ns)
+                        if speaker_started_ns is not None:
+                            timings_ns["speaker_identification_started_ns"] = (
+                                speaker_started_ns
+                            )
+                        timings_ns["speaker_identification_completed_ns"] = monotonic_ns()
+                        transcript = replace(
+                            transcript,
+                            timings_ns=timings_ns,
+                            speaker_id=attribution.speaker_id,
+                            speaker_confidence=attribution.confidence,
+                            speaker_label=attribution.display_name,
+                            speaker_is_new=attribution.is_new_speaker,
+                        )
                 except Exception:
                     await _cancel_realtime_session(session)
+                    if speaker_task is not None and not speaker_task.done():
+                        speaker_task.cancel()
+                    if speaker_task is not None:
+                        await asyncio.gather(speaker_task, return_exceptions=True)
+                    speaker_task = None
             return speech, transcript
     finally:
+        if speaker_task is not None and not speaker_task.done():
+            speaker_task.cancel()
+        if speaker_task is not None:
+            await asyncio.gather(speaker_task, return_exceptions=True)
         if session is not None:
             await _cancel_realtime_session(session)
         close = getattr(frames, "aclose", None)
@@ -249,17 +309,44 @@ def build_pipeline(
         timeout_seconds=settings.llm_timeout_seconds,
     )
     if settings.tts_provider == "cosyvoice":
-        tts = DashScopeCosyVoiceTts(
-            api_key=(
-                settings.tts_cosyvoice_api_key
-                or settings.asr_dashscope_api_key
-                or settings.llm_api_key
-            ),
-            model=settings.tts_cosyvoice_model,
-            voice=settings.tts_cosyvoice_voice,
-            sample_rate=settings.tts_cosyvoice_sample_rate,
-            workspace=settings.tts_cosyvoice_workspace,
+        cosyvoice_api_key = (
+            settings.tts_cosyvoice_api_key
+            or settings.asr_dashscope_api_key
+            or settings.llm_api_key
         )
+
+        def build_http_cosyvoice_fallback() -> DashScopeCosyVoiceTts:
+            return DashScopeCosyVoiceTts(
+                api_key=cosyvoice_api_key,
+                model=settings.tts_cosyvoice_model,
+                voice=settings.tts_cosyvoice_voice,
+                sample_rate=settings.tts_cosyvoice_sample_rate,
+                workspace=settings.tts_cosyvoice_workspace,
+                prewarm_enabled=False,
+                prewarm_text=settings.tts_cosyvoice_prewarm_text,
+            )
+
+        if settings.tts_cosyvoice_ws_enabled:
+            tts = DashScopeCosyVoiceWsTts(
+                api_key=cosyvoice_api_key,
+                model=settings.tts_cosyvoice_model,
+                voice=settings.tts_cosyvoice_voice,
+                sample_rate=settings.tts_cosyvoice_sample_rate,
+                workspace=settings.tts_cosyvoice_workspace,
+                prewarm_enabled=settings.tts_cosyvoice_prewarm_enabled,
+                prewarm_text=settings.tts_cosyvoice_prewarm_text,
+                fallback_factory=build_http_cosyvoice_fallback,
+            )
+        else:
+            tts = DashScopeCosyVoiceTts(
+                api_key=cosyvoice_api_key,
+                model=settings.tts_cosyvoice_model,
+                voice=settings.tts_cosyvoice_voice,
+                sample_rate=settings.tts_cosyvoice_sample_rate,
+                workspace=settings.tts_cosyvoice_workspace,
+                prewarm_enabled=settings.tts_cosyvoice_prewarm_enabled,
+                prewarm_text=settings.tts_cosyvoice_prewarm_text,
+            )
     elif settings.tts_provider == "sherpa_onnx":
         tts = SherpaOnnxTts(
             model_path=settings.tts_sherpa_model,
@@ -288,6 +375,21 @@ def build_pipeline(
             "'edge_tts', or 'piper'."
         )
     playback = Playback(output_device=settings.output_device)
+    speaker_directory: SpeakerDirectory | None = None
+    speaker_resolver: SpeakerResolver | None = None
+    if settings.speaker_enabled:
+        speaker_directory = SpeakerDirectory(
+            max_speakers=settings.speaker_max_speakers,
+            match_threshold=settings.speaker_match_threshold,
+        )
+        speaker_resolver = EcapaSpeakerResolver(
+            directory=speaker_directory,
+            model_source=settings.speaker_model_source,
+            model_dir=settings.speaker_model_dir,
+            hf_home=settings.hf_home,
+            device=settings.speaker_device,
+            min_speech_ms=settings.speaker_min_speech_ms,
+        )
     context = ConversationContext(
         max_turns=settings.llm_history_turns,
         max_chars=settings.llm_history_max_chars,
@@ -311,6 +413,14 @@ def build_pipeline(
             else "batch",
             "llm_model": settings.llm_model,
             "tts_provider": settings.tts_provider,
+            "tts_transport": (
+                "websocket"
+                if settings.tts_provider == "cosyvoice"
+                and settings.tts_cosyvoice_ws_enabled
+                else "http_sse"
+                if settings.tts_provider == "cosyvoice"
+                else settings.tts_provider
+            ),
             "tts_model": settings.tts_cosyvoice_model
             if settings.tts_provider == "cosyvoice"
             else None,
@@ -320,6 +430,8 @@ def build_pipeline(
             "conversation_id": context.conversation_id,
         },
         context=context,
+        speaker_resolver=speaker_resolver,
+        speaker_directory=speaker_directory,
         on_transcript=on_transcript,
         on_reply_delta=on_reply_delta,
     )
@@ -360,7 +472,9 @@ def _turn_latencies(metrics: TurnMetrics) -> tuple[float | None, ...]:
         tts_request_to_audio = metrics.elapsed_ms("llm_first_token_ns", tts_first_audio)
     return (
         metrics.elapsed_ms("last_voice_ns", "endpoint_detected_ns"),
-        metrics.elapsed_ms("endpoint_detected_ns", "asr_final_ns"),
+        metrics.asr_endpoint_to_final_callback_ms,
+        metrics.speaker_endpoint_to_completed_ms,
+        metrics.asr_endpoint_to_stage_complete_ms,
         metrics.elapsed_ms("asr_final_ns", "llm_first_token_ns"),
         metrics.elapsed_ms("llm_first_token_ns", "tts_request_started_ns"),
         tts_request_to_audio,
@@ -377,7 +491,9 @@ def _format_latency(milliseconds: float | None) -> str:
 def _turn_summary(metrics: TurnMetrics) -> str:
     (
         vad,
-        asr,
+        asr_callback,
+        speaker,
+        asr_stage_complete,
         asr_to_llm,
         llm_to_tts_request,
         tts_request_to_audio,
@@ -388,8 +504,10 @@ def _turn_summary(metrics: TurnMetrics) -> str:
     return (
         "耗时（毫秒）："
         f"VAD 收尾 {_format_latency(vad)} ms | "
-        f"endpoint→ASR final {_format_latency(asr)} ms | "
-        f"ASR final→LLM 首 token {_format_latency(asr_to_llm)} ms | "
+        f"endpoint→ASR final callback {_format_latency(asr_callback)} ms | "
+        f"endpoint→speaker 完成 {_format_latency(speaker)} ms | "
+        f"endpoint→ASR 阶段完成 {_format_latency(asr_stage_complete)} ms | "
+        f"ASR 阶段完成→LLM 首 token {_format_latency(asr_to_llm)} ms | "
         f"LLM 首 token→TTS 请求 {_format_latency(llm_to_tts_request)} ms | "
         f"TTS 请求→首音频 {_format_latency(tts_request_to_audio)} ms | "
         f"首音频→播放队列 {_format_latency(audio_to_queue)} ms | "
@@ -418,6 +536,9 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
         on_reply_delta=on_reply_delta,
     )
     try:
+        warmup = getattr(pipeline, "warmup", None)
+        if callable(warmup):
+            await warmup()
         endpoint_detector = build_endpoint_detector(settings)
         completed = 0
         pending_turn: tuple[SpeechSegment, Transcript | None] | None = None
@@ -445,6 +566,7 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
                     capture,
                     endpoint_detector,
                     realtime_factory,
+                    speaker_resolver=getattr(pipeline, "speaker_resolver", None),
                 )
             print("识别和回复中...")
             try:
@@ -466,6 +588,7 @@ async def run_turns(settings: Settings, turns: int | None) -> None:
                         interrupt_endpoint,
                         realtime_factory,
                         on_speech_started=on_speech_started,
+                        speaker_resolver=getattr(pipeline, "speaker_resolver", None),
                     )
 
                 metrics, interrupted = await process_turn_with_barge_in(

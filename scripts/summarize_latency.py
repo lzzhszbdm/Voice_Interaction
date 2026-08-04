@@ -15,6 +15,22 @@ from statistics import median
 DEFAULT_GROUP_BY = ("experiment", "asr_provider", "llm_model", "tts_provider")
 STAGES = {
     "vad_tail_ms": ("last_voice_ns", "endpoint_detected_ns"),
+    "asr_endpoint_to_final_callback_ms": (
+        "endpoint_detected_ns",
+        "asr_final_callback_ns",
+    ),
+    "speaker_endpoint_to_completed_ms": (
+        "endpoint_detected_ns",
+        "speaker_identification_completed_ns",
+    ),
+    "speaker_identification_ms": (
+        "speaker_identification_started_ns",
+        "speaker_identification_completed_ns",
+    ),
+    "asr_endpoint_to_stage_complete_ms": (
+        "endpoint_detected_ns",
+        ("asr_stage_complete_ns", "asr_final_ns"),
+    ),
     "asr_endpoint_to_final_ms": ("endpoint_detected_ns", "asr_final_ns"),
     "llm_request_to_first_token_ms": (
         ("llm_request_started_ns", "llm_request_ns"),

@@ -11,6 +11,7 @@ import pytest
 from voice_interaction.conversation import ConversationContext
 from voice_interaction.events import AudioBuffer, SpeechSegment, TextDelta, Transcript
 from voice_interaction.metrics import JsonlMetricsSink
+from voice_interaction.speaker import SpeakerAttribution, SpeakerDirectory
 
 
 class FakeClock:
@@ -120,6 +121,88 @@ class FakePlayback:
         self.cancelled_turns.append(turn_id)
 
 
+class FakeSpeakerResolver:
+    def __init__(self, attributions: list[SpeakerAttribution]) -> None:
+        self.attributions = iter(attributions)
+        self.directory = SpeakerDirectory()
+        self.calls: list[SpeechSegment] = []
+        self._embedding_index = 0
+
+    async def identify(self, speech: SpeechSegment) -> SpeakerAttribution:
+        self.calls.append(speech)
+        attribution = next(self.attributions)
+        self.directory.identify_or_create(
+            np.eye(4, dtype=np.float32)[self._embedding_index],
+            turn_id=speech.turn_id,
+        )
+        self._embedding_index += 1
+        return attribution
+
+    async def aclose(self) -> None:
+        pass
+
+
+class BlockingSpeakerResolver:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.directory = SpeakerDirectory()
+
+    async def identify(self, speech: SpeechSegment) -> SpeakerAttribution:
+        self.started.set()
+        await self.release.wait()
+        return SpeakerAttribution("unknown", "Unknown speaker", 0.0, False)
+
+    async def aclose(self) -> None:
+        pass
+
+
+async def test_pipeline_warms_and_closes_tts_provider(tmp_path: Path) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    class ResourceTts(FakeTts):
+        def __init__(self) -> None:
+            super().__init__()
+            self.warmup_calls = 0
+            self.close_calls = 0
+
+        async def warmup(self) -> None:
+            self.warmup_calls += 1
+
+        async def aclose(self) -> None:
+            self.close_calls += 1
+
+    class ResourceSpeaker:
+        def __init__(self) -> None:
+            self.warmup_calls = 0
+            self.close_calls = 0
+
+        async def warmup(self) -> None:
+            self.warmup_calls += 1
+
+        async def aclose(self) -> None:
+            self.close_calls += 1
+
+    tts = ResourceTts()
+    speaker = ResourceSpeaker()
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "你好", "zh", 1.0, 0)),
+        llm=FakeLlm([]),
+        tts=tts,
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        speaker_resolver=speaker,
+    )
+
+    await pipeline.warmup()
+    await pipeline.aclose()
+
+    assert tts.warmup_calls == 1
+    assert tts.close_calls == 1
+    assert speaker.warmup_calls == 1
+    assert speaker.close_calls == 1
+
+
 async def test_process_turn_cancellation_stops_playback_and_records_interruption(
     tmp_path: Path,
 ) -> None:
@@ -227,6 +310,124 @@ async def test_empty_assistant_reply_does_not_commit_context(tmp_path: Path) -> 
         await pipeline.process_turn(_speech())
 
     assert context.messages() == []
+
+
+async def test_speaker_identification_runs_in_parallel_with_batch_asr(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    class BlockingAsr(FakeAsr):
+        def __init__(self) -> None:
+            super().__init__(Transcript("turn-1", "hello", "en", 1.0, 80))
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def transcribe(self, speech: SpeechSegment) -> Transcript:
+            self.started.set()
+            await self.release.wait()
+            return self.transcript
+
+    asr = BlockingAsr()
+    resolver = BlockingSpeakerResolver()
+    pipeline = VoicePipeline(
+        asr=asr,
+        llm=FakeLlm([TextDelta("turn-1", "reply", 0)]),
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        speaker_resolver=resolver,
+    )
+
+    process_task = asyncio.create_task(pipeline.process_turn(_speech()))
+    await asyncio.gather(asr.started.wait(), resolver.started.wait())
+    assert not process_task.done()
+    asr.release.set()
+    resolver.release.set()
+    metrics = await process_task
+
+    assert metrics.timestamps_ns["speaker_identification_started_ns"] <= (
+        metrics.timestamps_ns["asr_request_started_ns"]
+    )
+    assert metrics.metadata["speaker_id"] == "unknown"
+
+
+async def test_speaker_context_and_labels_are_sent_and_committed(
+    tmp_path: Path,
+) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    context = ConversationContext(conversation_id="conversation-group")
+    resolver = FakeSpeakerResolver(
+        [
+            SpeakerAttribution("speaker-0", "Speaker A", 0.95, True),
+            SpeakerAttribution("speaker-1", "Speaker B", 0.91, True),
+        ]
+    )
+    asr = FakeAsr(Transcript("turn-1", "I am in Shanghai", "zh", 1.0, 80))
+    llm = FakeLlm([TextDelta("turn-1", "记住了", 0)])
+    pipeline = VoicePipeline(
+        asr=asr,
+        llm=llm,
+        tts=FakeTts(),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        context=context,
+        speaker_resolver=resolver,
+        speaker_directory=resolver.directory,
+    )
+
+    await pipeline.process_turn(_speech())
+    asr.transcript = Transcript("turn-1", "I am in Nanjing", "zh", 1.0, 80)
+    llm.deltas = [TextDelta("turn-1", "我记住了", 0)]
+    metrics = await pipeline.process_turn(_speech())
+
+    assert "当前说话人：Speaker A" in llm.calls[0][2][0]["content"]
+    assert llm.calls[0][1] == "[Speaker A] I am in Shanghai"
+    assert llm.calls[1][1] == "[Speaker B] I am in Nanjing"
+    assert any(
+        message["content"] == "[Speaker A] I am in Shanghai"
+        for message in llm.calls[1][2]
+    )
+    assert "当前参与人数：2" in llm.calls[1][2][0]["content"]
+    assert "当前说话人：Speaker B" in llm.calls[1][2][0]["content"]
+    assert metrics.metadata["speaker_id"] == "speaker-1"
+    assert metrics.metadata["speaker_label"] == "Speaker B"
+    assert metrics.metadata["participant_count"] == 2
+    assert context.messages()[0]["content"] == "[Speaker A] I am in Shanghai"
+
+
+async def test_new_speaker_is_rolled_back_when_turn_fails(tmp_path: Path) -> None:
+    from voice_interaction.orchestration.pipeline import VoicePipeline
+
+    directory = SpeakerDirectory()
+    attribution = SpeakerAttribution("speaker-0", "Speaker A", 0.95, True)
+
+    class Resolver:
+        def __init__(self) -> None:
+            self.directory = directory
+
+        async def identify(self, speech: SpeechSegment) -> SpeakerAttribution:
+            directory.identify_or_create(np.array([1, 0], dtype=np.float32), turn_id=speech.turn_id)
+            return attribution
+
+        async def aclose(self) -> None:
+            pass
+
+    pipeline = VoicePipeline(
+        asr=FakeAsr(Transcript("turn-1", "hello", "en", 1.0, 80)),
+        llm=FakeLlm([TextDelta("turn-1", "reply", 0)]),
+        tts=FakeTts(fail=RuntimeError("tts failed")),
+        playback=FakePlayback(),
+        metrics_sink=JsonlMetricsSink(tmp_path / "turns.jsonl"),
+        speaker_resolver=Resolver(),
+        speaker_directory=directory,
+    )
+
+    with pytest.raises(RuntimeError, match="tts failed"):
+        await pipeline.process_turn(_speech())
+
+    assert directory.participant_count == 0
 
 
 class FakeStreamingPlayback:

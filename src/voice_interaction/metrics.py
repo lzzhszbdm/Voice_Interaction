@@ -103,7 +103,38 @@ class TurnMetrics:
 
     @property
     def asr_endpoint_to_final_ms(self) -> float | None:
-        return self.elapsed_ms("endpoint_detected_ns", "asr_final_ns")
+        """Compatibility alias for the complete ASR-stage latency."""
+        return self.asr_endpoint_to_stage_complete_ms
+
+    @property
+    def asr_endpoint_to_final_callback_ms(self) -> float | None:
+        """Return endpoint-to-cloud-ASR-final-callback latency."""
+        return self.elapsed_ms("endpoint_detected_ns", "asr_final_callback_ns")
+
+    @property
+    def speaker_endpoint_to_completed_ms(self) -> float | None:
+        """Return endpoint-to-speaker-identification-completed latency."""
+        return self.elapsed_ms(
+            "endpoint_detected_ns", "speaker_identification_completed_ns"
+        )
+
+    @property
+    def speaker_identification_ms(self) -> float | None:
+        """Return the speaker model's own identification duration."""
+        return self.elapsed_ms(
+            "speaker_identification_started_ns",
+            "speaker_identification_completed_ns",
+        )
+
+    @property
+    def asr_endpoint_to_stage_complete_ms(self) -> float | None:
+        """Return endpoint-to-complete-ASR-stage latency."""
+        end = (
+            "asr_stage_complete_ns"
+            if "asr_stage_complete_ns" in self.timestamps_ns
+            else "asr_final_ns"
+        )
+        return self.elapsed_ms("endpoint_detected_ns", end)
 
     @property
     def llm_request_to_first_token_ms(self) -> float | None:
@@ -128,6 +159,17 @@ class TurnMetrics:
         """Return the JSON-safe per-turn record written to metrics logs."""
         record = asdict(self)
         record["eou_to_first_audio_ms"] = self.eou_to_first_audio_ms
+        record["asr_endpoint_to_final_ms"] = self.asr_endpoint_to_final_ms
+        record["asr_endpoint_to_final_callback_ms"] = (
+            self.asr_endpoint_to_final_callback_ms
+        )
+        record["speaker_endpoint_to_completed_ms"] = (
+            self.speaker_endpoint_to_completed_ms
+        )
+        record["speaker_identification_ms"] = self.speaker_identification_ms
+        record["asr_endpoint_to_stage_complete_ms"] = (
+            self.asr_endpoint_to_stage_complete_ms
+        )
         record["tts_request_to_first_audio_ms"] = self.tts_request_to_first_audio_ms
         record["tts_request_to_complete_ms"] = self.tts_request_to_complete_ms
         record["eou_to_playback_queue_ms"] = self.eou_to_playback_queue_ms

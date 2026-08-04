@@ -49,6 +49,14 @@ class Settings(BaseSettings):
     llm_history_max_chars: int = Field(default=8_000, ge=1)
     llm_timeout_seconds: float = Field(default=15, gt=0)
 
+    speaker_enabled: bool = True
+    speaker_max_speakers: int = Field(default=4, ge=1, le=4)
+    speaker_match_threshold: float = Field(default=0.72, ge=0, le=1)
+    speaker_min_speech_ms: int = Field(default=800, ge=1)
+    speaker_device: str = "cpu"
+    speaker_model_source: str = "speechbrain/spkrec-ecapa-voxceleb"
+    speaker_model_dir: Path = Path("models/speaker/ecapa-voxceleb")
+
     piper_model: Path = Path("models/piper/zh_CN-huayan-medium.onnx")
     piper_config: Path = Path("models/piper/zh_CN-huayan-medium.onnx.json")
     piper_executable: str = "piper"
@@ -58,6 +66,9 @@ class Settings(BaseSettings):
     tts_cosyvoice_voice: str = "longxiaochun_v3"
     tts_cosyvoice_sample_rate: int = Field(default=24_000, ge=8_000, le=48_000)
     tts_cosyvoice_workspace: str | None = None
+    tts_cosyvoice_ws_enabled: bool = True
+    tts_cosyvoice_prewarm_enabled: bool = True
+    tts_cosyvoice_prewarm_text: str = "好的。"
     tts_sherpa_model: Path = Path(
         "models/sherpa/vits-icefall-zh-aishell3/model.onnx"
     )

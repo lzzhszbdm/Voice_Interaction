@@ -71,6 +71,25 @@ def test_logical_events_retain_turn_identity_and_monotonic_timestamps() -> None:
     assert buffer.generated_ns == 600
 
 
+def test_transcript_can_retain_speaker_attribution() -> None:
+    transcript = Transcript(
+        "turn-a",
+        "hello",
+        "en",
+        0.9,
+        400,
+        speaker_id="speaker-0",
+        speaker_confidence=0.88,
+        speaker_label="Speaker A",
+        speaker_is_new=True,
+    )
+
+    assert transcript.speaker_id == "speaker-0"
+    assert transcript.speaker_confidence == 0.88
+    assert transcript.speaker_label == "Speaker A"
+    assert transcript.speaker_is_new is True
+
+
 @pytest.mark.parametrize(
     "samples",
     [

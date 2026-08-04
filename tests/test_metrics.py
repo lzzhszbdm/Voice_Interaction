@@ -59,6 +59,27 @@ def test_records_distinct_tts_and_playback_first_audio_latencies() -> None:
     assert record["eou_to_playback_device_ms"] == 420.0
 
 
+def test_records_separate_asr_speaker_and_stage_completion_latencies() -> None:
+    metrics = TurnMetrics(turn_id="turn-1")
+    metrics.mark("endpoint_detected_ns", 1_000_000_000)
+    metrics.mark("asr_final_callback_ns", 1_400_000_000)
+    metrics.mark("speaker_identification_started_ns", 1_050_000_000)
+    metrics.mark("speaker_identification_completed_ns", 1_900_000_000)
+    metrics.mark("asr_stage_complete_ns", 2_000_000_000)
+    metrics.mark("asr_final_ns", 2_000_000_000)
+
+    assert metrics.asr_endpoint_to_final_callback_ms == 400.0
+    assert metrics.speaker_endpoint_to_completed_ms == 900.0
+    assert metrics.speaker_identification_ms == 850.0
+    assert metrics.asr_endpoint_to_stage_complete_ms == 1_000.0
+
+    record = metrics.as_record()
+    assert record["asr_endpoint_to_final_callback_ms"] == 400.0
+    assert record["speaker_endpoint_to_completed_ms"] == 900.0
+    assert record["speaker_identification_ms"] == 850.0
+    assert record["asr_endpoint_to_stage_complete_ms"] == 1_000.0
+
+
 def test_reversed_elapsed_timestamps_are_rejected() -> None:
     metrics = TurnMetrics(turn_id="turn-1")
     metrics.mark("last_voice_ns", 2_000_000_000)

@@ -23,6 +23,11 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.llm_disable_thinking is False
     assert settings.llm_history_turns == 8
     assert settings.llm_history_max_chars == 8_000
+    assert settings.speaker_enabled is True
+    assert settings.speaker_max_speakers == 4
+    assert settings.speaker_match_threshold == 0.72
+    assert settings.speaker_min_speech_ms == 800
+    assert settings.speaker_device == "cpu"
     assert settings.asr_dashscope_api_key is None
     assert settings.asr_dashscope_model == "fun-asr-realtime"
     assert settings.asr_model == "base"
@@ -36,6 +41,9 @@ def test_settings_uses_runtime_defaults(tmp_path: Path) -> None:
     assert settings.tts_cosyvoice_voice == "longxiaochun_v3"
     assert settings.tts_cosyvoice_sample_rate == 24_000
     assert settings.tts_cosyvoice_workspace is None
+    assert settings.tts_cosyvoice_ws_enabled is True
+    assert settings.tts_cosyvoice_prewarm_enabled is True
+    assert settings.tts_cosyvoice_prewarm_text == "好的。"
     assert settings.tts_sherpa_model == Path(
         "models/sherpa/vits-icefall-zh-aishell3/model.onnx"
     )
@@ -83,6 +91,16 @@ def test_settings_reads_llm_disable_thinking_from_environment(
     assert settings.llm_disable_thinking is True
 
 
+def test_settings_reads_cosyvoice_websocket_switch_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_TTS_COSYVOICE_WS_ENABLED", "false")
+
+    settings = Settings(llm_api_key="secret")
+
+    assert settings.tts_cosyvoice_ws_enabled is False
+
+
 def test_settings_reads_llm_history_limits_from_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -95,6 +113,24 @@ def test_settings_reads_llm_history_limits_from_environment(
     assert settings.llm_history_max_chars == 1200
 
 
+def test_settings_reads_speaker_options_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_SPEAKER_ENABLED", "false")
+    monkeypatch.setenv("VOICE_SPEAKER_MAX_SPEAKERS", "3")
+    monkeypatch.setenv("VOICE_SPEAKER_MATCH_THRESHOLD", "0.81")
+    monkeypatch.setenv("VOICE_SPEAKER_MIN_SPEECH_MS", "900")
+    monkeypatch.setenv("VOICE_SPEAKER_DEVICE", "cuda")
+
+    settings = Settings(llm_api_key="secret")
+
+    assert settings.speaker_enabled is False
+    assert settings.speaker_max_speakers == 3
+    assert settings.speaker_match_threshold == 0.81
+    assert settings.speaker_min_speech_ms == 900
+    assert settings.speaker_device == "cuda"
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -105,6 +141,21 @@ def test_settings_reads_llm_history_limits_from_environment(
     ],
 )
 def test_settings_rejects_nonpositive_llm_history_limits(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_api_key="secret", **{field: value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("speaker_max_speakers", 0),
+        ("speaker_max_speakers", 5),
+        ("speaker_min_speech_ms", 0),
+        ("speaker_match_threshold", -0.1),
+        ("speaker_match_threshold", 1.1),
+    ],
+)
+def test_settings_rejects_invalid_speaker_options(field: str, value: object) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_api_key="secret", **{field: value})
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from time import monotonic_ns
 
 from voice_interaction.asr.base import AsrProvider
@@ -11,6 +12,8 @@ from voice_interaction.conversation import ConversationContext
 from voice_interaction.events import AudioBuffer, SpeechSegment, TextDelta, Transcript
 from voice_interaction.llm.base import LlmProvider
 from voice_interaction.metrics import JsonlMetricsSink, TurnMetrics
+from voice_interaction.speaker import SpeakerAttribution, SpeakerDirectory
+from voice_interaction.speaker import SpeakerResolver
 from voice_interaction.text import SentenceChunker
 from voice_interaction.tts.base import TtsProvider
 
@@ -38,6 +41,8 @@ class VoicePipeline:
         on_reply_delta: Callable[[TextDelta], None] | None = None,
         metadata: Mapping[str, object] | None = None,
         context: ConversationContext | None = None,
+        speaker_resolver: SpeakerResolver | None = None,
+        speaker_directory: SpeakerDirectory | None = None,
     ) -> None:
         self._asr = asr
         self._llm = llm
@@ -56,15 +61,39 @@ class VoicePipeline:
         self._on_transcript = on_transcript
         self._on_reply_delta = on_reply_delta
         self._context = context or ConversationContext()
+        self._speaker_resolver = speaker_resolver
+        self._speaker_directory = speaker_directory or getattr(
+            speaker_resolver, "directory", None
+        )
         self._metadata = dict(metadata or {})
         self._metadata["conversation_id"] = self._context.conversation_id
         self._cancelled_turns: set[str] = set()
 
     async def aclose(self) -> None:
-        """Release playback resources owned by this pipeline."""
+        """Release resources owned by this pipeline and its providers."""
         close = getattr(self._playback, "close", None)
         if callable(close):
             await asyncio.to_thread(close)
+        if self._speaker_resolver is not None:
+            await self._speaker_resolver.aclose()
+        close_tts = getattr(self._tts, "aclose", None)
+        if callable(close_tts):
+            result = close_tts()
+            if asyncio.iscoroutine(result):
+                await result
+
+    async def warmup(self) -> None:
+        """Run an optional provider warmup before accepting user speech."""
+        warmups: list[object] = []
+        tts_warmup = getattr(self._tts, "warmup", None)
+        if callable(tts_warmup):
+            warmups.append(tts_warmup())
+        speaker_warmup = getattr(self._speaker_resolver, "warmup", None)
+        if callable(speaker_warmup):
+            warmups.append(speaker_warmup())
+        await asyncio.gather(
+            *(warmup for warmup in warmups if asyncio.iscoroutine(warmup))
+        )
 
     def create_realtime_asr_session(self, turn_id: str) -> object | None:
         """Return the optional realtime ASR session for one reserved turn."""
@@ -72,6 +101,11 @@ class VoicePipeline:
         if not callable(create_session):
             return None
         return create_session(turn_id)
+
+    @property
+    def speaker_resolver(self) -> SpeakerResolver | None:
+        """Return the optional resolver used by the realtime capture path."""
+        return self._speaker_resolver
 
     @property
     def conversation_id(self) -> str:
@@ -104,7 +138,13 @@ class VoicePipeline:
         metrics.mark("endpoint_detected_ns", speech.endpoint_detected_ns)
 
         stage = "asr"
+        speaker_task: asyncio.Task[SpeakerAttribution] | None = None
+        attribution = self._attribution_from_transcript(transcript)
         try:
+            if self._speaker_resolver is not None and attribution is None:
+                speaker_task = asyncio.create_task(
+                    self._identify_speaker(speech, metrics)
+                )
             if transcript is None:
                 metrics.mark("asr_request_started_ns", self._clock())
             else:
@@ -117,18 +157,47 @@ class VoicePipeline:
                     "asr_finish_requested_ns",
                     "asr_final_callback_ns",
                     "asr_session_closed_ns",
+                    "speaker_identification_started_ns",
+                    "speaker_identification_completed_ns",
                 ):
                     timestamp_ns = transcript_timestamps.get(name)
                     if timestamp_ns is not None:
                         metrics.mark(name, timestamp_ns)
             if transcript is None:
-                transcript = await self._asr.transcribe(speech)
+                asr_task = asyncio.create_task(self._asr.transcribe(speech))
+                if speaker_task is None:
+                    transcript = await asr_task
+                else:
+                    transcript, attribution = await asyncio.gather(
+                        asr_task,
+                        speaker_task,
+                    )
+            elif speaker_task is not None:
+                attribution = await speaker_task
             self._require_matching_turn_id(
                 "ASR transcript", transcript.turn_id, speech.turn_id
             )
-            metrics.mark("asr_final_ns", self._clock())
+            asr_stage_complete_ns = self._clock()
+            metrics.mark("asr_stage_complete_ns", asr_stage_complete_ns)
+            metrics.mark("asr_final_ns", asr_stage_complete_ns)
             if not transcript.text.strip():
                 raise RuntimeError("ASR returned empty transcript")
+            if attribution is not None:
+                transcript = replace(
+                    transcript,
+                    speaker_id=attribution.speaker_id,
+                    speaker_confidence=attribution.confidence,
+                    speaker_label=attribution.display_name,
+                    speaker_is_new=attribution.is_new_speaker,
+                )
+                metrics.metadata.update(
+                    {
+                        "speaker_id": attribution.speaker_id,
+                        "speaker_label": attribution.display_name,
+                        "speaker_confidence": attribution.confidence,
+                        "participant_count": self._participant_count(),
+                    }
+                )
             metrics.transcript = transcript.text
             if self._on_transcript is not None:
                 self._on_transcript(transcript)
@@ -139,6 +208,17 @@ class VoicePipeline:
             metrics.mark("llm_request_started_ns", llm_request_ns)
             metrics.mark("llm_request_ns", llm_request_ns)
             history = self._context.messages()
+            user_text = transcript.text
+            if attribution is not None:
+                history = [
+                    {
+                        "role": "system",
+                        "content": self._speaker_context(attribution),
+                    },
+                    *history,
+                ]
+                if attribution.speaker_id != "unknown":
+                    user_text = f"[{attribution.display_name}] {user_text}"
             received_first_token = False
             received_first_audio = False
             started_playback = False
@@ -205,7 +285,7 @@ class VoicePipeline:
             try:
                 async for delta in self._llm.stream_reply(
                     speech.turn_id,
-                    transcript.text,
+                    user_text,
                     history=history,
                 ):
                     self._require_matching_turn_id("LLM delta", delta.turn_id, speech.turn_id)
@@ -262,6 +342,8 @@ class VoicePipeline:
                     await asyncio.gather(worker_task, return_exceptions=True)
                 raise
         except asyncio.CancelledError:
+            await self._cancel_speaker_task(speaker_task)
+            self._rollback_new_speaker(attribution)
             self.cancel_turn(speech.turn_id)
             metrics.mark("playback_stopped_ns", self._clock())
             metrics.error = "CancelledError: turn interrupted"
@@ -269,6 +351,8 @@ class VoicePipeline:
             self._metrics_sink.write(metrics)
             raise
         except Exception as error:
+            await self._cancel_speaker_task(speaker_task)
+            self._rollback_new_speaker(attribution)
             self.cancel_turn(speech.turn_id)
             metrics.mark("playback_stopped_ns", self._clock())
             metrics.error = f"{type(error).__name__}: {error}"
@@ -279,8 +363,77 @@ class VoicePipeline:
         self._cancelled_turns.discard(speech.turn_id)
         metrics.mark("turn_completed_ns", self._clock())
         self._metrics_sink.write(metrics)
-        self._context.commit(metrics.transcript, metrics.reply_text)
+        self._context.commit(
+            metrics.transcript,
+            metrics.reply_text,
+            speaker_id=attribution.speaker_id if attribution is not None else None,
+            speaker_label=attribution.display_name if attribution is not None else None,
+        )
         return metrics
+
+    async def _identify_speaker(
+        self,
+        speech: SpeechSegment,
+        metrics: TurnMetrics,
+    ) -> SpeakerAttribution:
+        metrics.mark("speaker_identification_started_ns", self._clock())
+        try:
+            assert self._speaker_resolver is not None
+            return await self._speaker_resolver.identify(speech)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            metrics.metadata["speaker_identification_error"] = (
+                f"{type(error).__name__}: {error}"
+            )
+            return SpeakerAttribution("unknown", "Unknown speaker", 0.0, False)
+        finally:
+            metrics.mark("speaker_identification_completed_ns", self._clock())
+
+    async def _cancel_speaker_task(
+        self,
+        task: asyncio.Task[SpeakerAttribution] | None,
+    ) -> None:
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    def _rollback_new_speaker(self, attribution: SpeakerAttribution | None) -> None:
+        if attribution is None or not attribution.is_new_speaker:
+            return
+        rollback = getattr(self._speaker_directory, "rollback", None)
+        if callable(rollback):
+            rollback(attribution)
+
+    def _participant_count(self) -> int:
+        count = getattr(self._speaker_directory, "participant_count", 0)
+        return int(count() if callable(count) else count)
+
+    @staticmethod
+    def _attribution_from_transcript(
+        transcript: Transcript | None,
+    ) -> SpeakerAttribution | None:
+        if transcript is None or transcript.speaker_id is None:
+            return None
+        return SpeakerAttribution(
+            transcript.speaker_id,
+            transcript.speaker_label or transcript.speaker_id,
+            transcript.speaker_confidence or 0.0,
+            transcript.speaker_is_new or False,
+        )
+
+    def _speaker_context(self, attribution: SpeakerAttribution) -> str:
+        return (
+            f"当前参与人数：{self._participant_count()}\n"
+            f"当前说话人：{attribution.display_name}\n"
+            f"当前说话人 ID：{attribution.speaker_id}\n"
+            "请遵守：\n"
+            f"1. “我”默认指当前说话人 {attribution.display_name}。\n"
+            "2. “我们有几个人”回答已确认的参与人数。\n"
+            "3. 不要把其他说话人的信息误认为当前说话人的信息。\n"
+            "4. 如果当前说话人是 unknown，不要猜测其身份。"
+        )
 
     async def _speak_sentence(
         self,

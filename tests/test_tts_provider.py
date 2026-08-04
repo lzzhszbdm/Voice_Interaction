@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -336,6 +338,145 @@ class FakeCosyVoiceResult:
         self.code = ""
         self.message = ""
         self.audio_url = audio_url
+
+
+class FakeHttpResponse:
+    def __init__(self, lines: list[str], status_code: int = 200) -> None:
+        self.lines = lines
+        self.status_code = status_code
+        self.closed = False
+
+    async def __aenter__(self) -> "FakeHttpResponse":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.closed = True
+
+    async def aiter_lines(self):
+        for line in self.lines:
+            yield line
+
+
+class FakeHttpClient:
+    def __init__(self, responses: list[FakeHttpResponse]) -> None:
+        self.responses = iter(responses)
+        self.requests: list[dict[str, object]] = []
+        self.closed = False
+
+    def stream(self, method: str, url: str, **kwargs: object) -> FakeHttpResponse:
+        self.requests.append({"method": method, "url": url, **kwargs})
+        return next(self.responses)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def cosyvoice_sse_lines(audio: bytes) -> list[str]:
+    return [
+        "data: "
+        + json.dumps(
+            {
+                "output": {
+                    "type": "sentence-end",
+                    "audio": {"data": base64.b64encode(audio).decode("ascii")},
+                }
+            }
+        ),
+        "data: " + json.dumps({"output": {"finish_reason": "stop"}}),
+    ]
+
+
+async def test_cosyvoice_reuses_http_client_and_streams_pcm() -> None:
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    pcm = np.array([0, 16_384], dtype="<i2").tobytes()
+    client = FakeHttpClient(
+        [FakeHttpResponse(cosyvoice_sse_lines(pcm)), FakeHttpResponse(cosyvoice_sse_lines(pcm))]
+    )
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        http_client_factory=lambda: client,
+    )
+
+    chunks = [
+        chunk
+        async for chunk in provider.stream_synthesize("turn-http", "你好")
+    ]
+    chunks += [
+        chunk
+        async for chunk in provider.stream_synthesize("turn-http-2", "你好")
+    ]
+
+    assert len(chunks) == 2
+    assert len(client.requests) == 2
+    assert client.requests[0]["method"] == "POST"
+    assert client.requests[0]["headers"]["Authorization"] == "Bearer secret"
+    assert client.requests[0]["json"]["input"]["text"] == "你好"
+    await provider.aclose()
+    assert client.closed is True
+
+
+async def test_cosyvoice_warmup_runs_once_before_real_request() -> None:
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    pcm = np.array([0, 16_384], dtype="<i2").tobytes()
+    client = FakeHttpClient(
+        [
+            FakeHttpResponse(cosyvoice_sse_lines(pcm)),
+            FakeHttpResponse(cosyvoice_sse_lines(pcm)),
+        ]
+    )
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        http_client_factory=lambda: client,
+        prewarm_enabled=True,
+        prewarm_text="好的。",
+    )
+
+    assert await provider.warmup() is True
+    assert await provider.warmup() is False
+    [chunk async for chunk in provider.stream_synthesize("turn-http", "你好")]
+
+    assert [request["json"]["input"]["text"] for request in client.requests] == [
+        "好的。",
+        "你好",
+    ]
+
+
+async def test_cosyvoice_falls_back_to_sdk_after_http_transport_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voice_interaction.tts.dashscope_cosyvoice_provider as cosyvoice_module
+
+    from voice_interaction.tts.dashscope_cosyvoice_provider import DashScopeCosyVoiceTts
+
+    class FailingHttpClient:
+        def stream(self, *_: object, **__: object):
+            raise OSError("connection reset")
+
+        async def aclose(self) -> None:
+            pass
+
+    pcm = np.array([0, 16_384], dtype="<i2").tobytes()
+    fallback_calls: list[dict[str, object]] = []
+
+    def fallback_factory(**kwargs: object):
+        fallback_calls.append(kwargs)
+        return iter([FakeCosyVoiceResult(pcm)])
+
+    monkeypatch.setattr(cosyvoice_module, "_default_synthesizer_factory", fallback_factory)
+    provider = DashScopeCosyVoiceTts(
+        api_key="secret",
+        http_client_factory=FailingHttpClient,
+    )
+
+    chunks = [
+        chunk
+        async for chunk in provider.stream_synthesize("turn-fallback", "你好")
+    ]
+
+    assert len(chunks) == 1
+    assert fallback_calls[0]["text"] == "你好"
 
 
 async def test_cosyvoice_collects_streaming_pcm_and_returns_audio() -> None:

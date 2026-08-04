@@ -7,6 +7,7 @@ import pytest
 
 from voice_interaction.events import AudioFrame, SpeechSegment, TextDelta, Transcript
 from voice_interaction.metrics import TurnMetrics
+from voice_interaction.speaker import SpeakerAttribution
 from voice_interaction.vad.webrtc_endpoint import EndpointDetector
 
 
@@ -260,6 +261,175 @@ def test_listen_for_realtime_segment_streams_frames_before_endpoint() -> None:
     assert sessions[0].frames == [speech_frame, silence_frame]
 
 
+def test_realtime_endpoint_finishes_asr_and_identifies_speaker_in_parallel() -> None:
+    import voice_interaction.cli as cli
+
+    speech_frame = AudioFrame(
+        samples=np.ones(320, dtype=np.float32),
+        sample_rate=16_000,
+        captured_ns=100,
+        sequence=0,
+    )
+    silence_frame = AudioFrame(
+        samples=np.zeros(320, dtype=np.float32),
+        sample_rate=16_000,
+        captured_ns=120,
+        sequence=1,
+    )
+
+    class FakeCapture:
+        async def frames(self):
+            yield speech_frame
+            yield silence_frame
+
+    class FakeVad:
+        def is_speech(self, received: AudioFrame) -> bool:
+            return received is speech_frame
+
+    class FakeSession:
+        def __init__(self, turn_id: str) -> None:
+            self.turn_id = turn_id
+            self.finish_started = asyncio.Event()
+            self.release_finish = asyncio.Event()
+
+        async def start(self) -> None:
+            pass
+
+        async def send_frame(self, frame: AudioFrame) -> None:
+            pass
+
+        async def finish(self) -> Transcript:
+            self.finish_started.set()
+            await self.release_finish.wait()
+            return Transcript(self.turn_id, "hello", "en", None, 400)
+
+        async def cancel(self) -> None:
+            self.release_finish.set()
+
+    session: FakeSession | None = None
+
+    def create_session(turn_id: str) -> FakeSession:
+        nonlocal session
+        session = FakeSession(turn_id)
+        return session
+
+    class FakeResolver:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def identify(self, speech: SpeechSegment) -> SpeakerAttribution:
+            self.started.set()
+            await self.release.wait()
+            return SpeakerAttribution("speaker-0", "Speaker A", 0.95, True)
+
+        async def aclose(self) -> None:
+            pass
+
+    resolver = FakeResolver()
+    endpoint = EndpointDetector(
+        vad=FakeVad(),
+        start_frames=1,
+        end_silence_frames=1,
+        pre_roll_frames=0,
+    )
+
+    async def run() -> tuple[SpeechSegment, Transcript | None]:
+        result_task = asyncio.create_task(
+            cli.listen_for_realtime_segment(
+                FakeCapture(),
+                endpoint,
+                create_session,
+                speaker_resolver=resolver,
+            )
+        )
+        await resolver.started.wait()
+        assert session is not None
+        await session.finish_started.wait()
+        resolver.release.set()
+        session.release_finish.set()
+        return await result_task
+
+    speech, transcript = asyncio.run(run())
+
+    assert transcript is not None
+    assert transcript.speaker_id == "speaker-0"
+    assert transcript.speaker_label == "Speaker A"
+    assert transcript.speaker_confidence == 0.95
+    assert {
+        "speaker_identification_started_ns",
+        "speaker_identification_completed_ns",
+    } <= set(transcript.timings_ns)
+    assert speech.turn_id == transcript.turn_id
+
+
+def test_realtime_speaker_failure_keeps_asr_transcript_as_unknown() -> None:
+    import voice_interaction.cli as cli
+
+    speech_frame = AudioFrame(
+        samples=np.ones(320, dtype=np.float32),
+        sample_rate=16_000,
+        captured_ns=100,
+        sequence=0,
+    )
+    silence_frame = AudioFrame(
+        samples=np.zeros(320, dtype=np.float32),
+        sample_rate=16_000,
+        captured_ns=120,
+        sequence=1,
+    )
+
+    class FakeCapture:
+        async def frames(self):
+            yield speech_frame
+            yield silence_frame
+
+    class FakeSession:
+        def __init__(self, turn_id: str) -> None:
+            self.turn_id = turn_id
+
+        async def start(self) -> None:
+            pass
+
+        async def send_frame(self, frame: AudioFrame) -> None:
+            pass
+
+        async def finish(self) -> Transcript:
+            return Transcript(self.turn_id, "hello", "en", None, 400)
+
+        async def cancel(self) -> None:
+            pass
+
+    class FakeResolver:
+        async def identify(self, speech: SpeechSegment) -> SpeakerAttribution:
+            raise RuntimeError("embedding unavailable")
+
+        async def aclose(self) -> None:
+            pass
+
+    endpoint = EndpointDetector(
+        vad=type("FakeVad", (), {"is_speech": lambda self, frame: frame is speech_frame})(),
+        start_frames=1,
+        end_silence_frames=1,
+        pre_roll_frames=0,
+    )
+
+    speech, transcript = asyncio.run(
+        cli.listen_for_realtime_segment(
+            FakeCapture(),
+            endpoint,
+            lambda turn_id: FakeSession(turn_id),
+            speaker_resolver=FakeResolver(),
+        )
+    )
+
+    assert transcript is not None
+    assert transcript.text == "hello"
+    assert transcript.speaker_id == "unknown"
+    assert transcript.speaker_label == "Unknown speaker"
+    assert speech.turn_id == transcript.turn_id
+
+
 def test_run_turns_closes_llm_when_endpoint_setup_fails(monkeypatch) -> None:
     import voice_interaction.cli as cli
 
@@ -297,6 +467,10 @@ def test_turn_summary_formats_required_latencies_and_missing_values() -> None:
         timestamps_ns={
             "last_voice_ns": 1_000_000,
             "endpoint_detected_ns": 2_500_000,
+            "asr_final_callback_ns": 3_500_000,
+            "speaker_identification_started_ns": 2_500_000,
+            "speaker_identification_completed_ns": 4_000_000,
+            "asr_stage_complete_ns": 5_000_000,
             "asr_final_ns": 5_000_000,
             "llm_request_ns": 6_000_000,
             "llm_first_token_ns": 10_500_000,
@@ -306,8 +480,11 @@ def test_turn_summary_formats_required_latencies_and_missing_values() -> None:
     )
 
     assert cli._turn_summary(metrics) == (
-        "耗时（毫秒）：VAD 收尾 1.500 ms | endpoint→ASR final 2.500 ms | "
-        "ASR final→LLM 首 token 5.500 ms | LLM 首 token→TTS 请求 n/a ms | "
+        "耗时（毫秒）：VAD 收尾 1.500 ms | "
+        "endpoint→ASR final callback 1.000 ms | "
+        "endpoint→speaker 完成 1.500 ms | "
+        "endpoint→ASR 阶段完成 2.500 ms | "
+        "ASR 阶段完成→LLM 首 token 5.500 ms | LLM 首 token→TTS 请求 n/a ms | "
         "TTS 请求→首音频 1.500 ms | 首音频→播放队列 1.250 ms | "
         "队列→设备首帧 n/a ms | 说完→首声 12.250 ms"
     )
@@ -339,6 +516,8 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
                 timestamps_ns={
                     "last_voice_ns": 0,
                     "endpoint_detected_ns": 1_000_000,
+                    "asr_final_callback_ns": 1_500_000,
+                    "asr_stage_complete_ns": 2_000_000,
                     "asr_final_ns": 2_000_000,
                     "llm_request_ns": 3_000_000,
                     "llm_first_token_ns": 4_000_000,
@@ -380,8 +559,9 @@ def test_run_turns_prints_transcript_deltas_and_latency_summary(monkeypatch, cap
         "识别和回复中...\n"
         "用户: 你好\n"
         "助手: 你好！\n"
-        "耗时（毫秒）：VAD 收尾 1.000 ms | endpoint→ASR final 1.000 ms | "
-        "ASR final→LLM 首 token 2.000 ms | LLM 首 token→TTS 请求 n/a ms | "
+        "耗时（毫秒）：VAD 收尾 1.000 ms | endpoint→ASR final callback 0.500 ms | "
+        "endpoint→speaker 完成 n/a ms | endpoint→ASR 阶段完成 1.000 ms | "
+        "ASR 阶段完成→LLM 首 token 2.000 ms | LLM 首 token→TTS 请求 n/a ms | "
         "TTS 请求→首音频 1.000 ms | 首音频→播放队列 1.000 ms | "
         "队列→设备首帧 n/a ms | 说完→首声 6.000 ms\n"
     )
@@ -561,6 +741,54 @@ def test_run_turns_processes_barge_in_speech_as_the_next_turn(monkeypatch) -> No
     assert listen_calls == 2
 
 
+def test_build_pipeline_selects_cosyvoice_websocket_with_http_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voice_interaction.cli as cli
+
+    class FakeProvider:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    class FakeAsr(FakeProvider):
+        pass
+
+    class FakeWsTts(FakeProvider):
+        pass
+
+    class FakeHttpTts(FakeProvider):
+        pass
+
+    monkeypatch.setattr(cli, "DashScopeAsrProvider", FakeAsr)
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceWsTts", FakeWsTts)
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceTts", FakeHttpTts)
+    monkeypatch.setattr(cli, "OpenAICompatibleLLM", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "Playback", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "MicrophoneCapture", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
+
+    settings = cli.Settings(
+        _env_file=None,
+        llm_api_key="secret",
+        tts_provider="cosyvoice",
+        tts_cosyvoice_ws_enabled=True,
+    )
+
+    _, pipeline, _ = cli.build_pipeline(settings)
+
+    assert isinstance(pipeline["tts"], FakeWsTts)
+    assert pipeline["metadata"]["tts_transport"] == "websocket"
+    fallback_factory = pipeline["tts"].kwargs["fallback_factory"]
+    assert callable(fallback_factory)
+    assert isinstance(fallback_factory(), FakeHttpTts)
+
+    http_settings = settings.model_copy(update={"tts_cosyvoice_ws_enabled": False})
+    _, http_pipeline, _ = cli.build_pipeline(http_settings)
+
+    assert isinstance(http_pipeline["tts"], FakeHttpTts)
+    assert http_pipeline["metadata"]["tts_transport"] == "http_sse"
+
+
 def test_build_pipeline_selects_configured_asr_and_tts_providers(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -664,12 +892,16 @@ def test_build_pipeline_uses_new_default_providers(
         def __init__(self, **kwargs: object) -> None:
             created["asr"] = kwargs
 
-    class FakeCosyVoice:
+    class FakeCosyVoiceWs:
         def __init__(self, **kwargs: object) -> None:
-            created["tts"] = kwargs
+            created["tts"] = {
+                key: value
+                for key, value in kwargs.items()
+                if key != "fallback_factory"
+            }
 
     monkeypatch.setattr(cli, "DashScopeAsrProvider", FakeDashScope)
-    monkeypatch.setattr(cli, "DashScopeCosyVoiceTts", FakeCosyVoice)
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceWsTts", FakeCosyVoiceWs)
     monkeypatch.setattr(cli, "OpenAICompatibleLLM", lambda **kwargs: object())
     monkeypatch.setattr(cli, "Playback", lambda **kwargs: object())
     monkeypatch.setattr(cli, "MicrophoneCapture", lambda **kwargs: object())
@@ -698,6 +930,94 @@ def test_build_pipeline_uses_new_default_providers(
             "voice": "longxiaochun_v3",
             "sample_rate": 24_000,
             "workspace": None,
+            "prewarm_enabled": True,
+            "prewarm_text": "好的。",
         },
     }
     assert pipeline["max_reply_chunk_chars"] == 16
+
+
+def test_build_pipeline_configures_one_shared_speaker_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import voice_interaction.cli as cli
+    from voice_interaction.speaker import SpeakerDirectory
+
+    created: dict[str, object] = {}
+
+    class FakeAsr:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+    class FakeTts:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+    class FakeResolver:
+        def __init__(self, **kwargs: object) -> None:
+            created["resolver_kwargs"] = kwargs
+            self.directory = kwargs["directory"]
+
+    monkeypatch.setattr(cli, "DashScopeAsrProvider", FakeAsr)
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceTts", FakeTts)
+    monkeypatch.setattr(cli, "EcapaSpeakerResolver", FakeResolver)
+    monkeypatch.setattr(cli, "OpenAICompatibleLLM", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "Playback", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "MicrophoneCapture", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
+
+    settings = cli.Settings(
+        _env_file=None,
+        llm_api_key="secret",
+        metrics_path=tmp_path / "turns.jsonl",
+        speaker_enabled=True,
+        speaker_max_speakers=3,
+        speaker_match_threshold=0.81,
+        speaker_min_speech_ms=900,
+        speaker_device="cpu",
+        speaker_model_source="test/ecapa",
+        speaker_model_dir=tmp_path / "speaker-model",
+        hf_home=tmp_path / "huggingface",
+    )
+
+    _, pipeline, _ = cli.build_pipeline(settings)
+
+    resolver_kwargs = created["resolver_kwargs"]
+    assert isinstance(resolver_kwargs, dict)
+    directory = resolver_kwargs["directory"]
+    assert isinstance(directory, SpeakerDirectory)
+    assert resolver_kwargs["device"] == "cpu"
+    assert resolver_kwargs["min_speech_ms"] == 900
+    assert resolver_kwargs["model_source"] == "test/ecapa"
+    assert resolver_kwargs["model_dir"] == tmp_path / "speaker-model"
+    assert resolver_kwargs["hf_home"] == tmp_path / "huggingface"
+    assert pipeline["speaker_resolver"].directory is directory
+    assert pipeline["speaker_directory"] is directory
+
+
+def test_build_pipeline_disables_speaker_resolver_without_changing_core_chain(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import voice_interaction.cli as cli
+
+    monkeypatch.setattr(cli, "DashScopeAsrProvider", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "DashScopeCosyVoiceTts", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "EcapaSpeakerResolver", lambda **kwargs: pytest.fail("disabled"))
+    monkeypatch.setattr(cli, "OpenAICompatibleLLM", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "Playback", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "MicrophoneCapture", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "VoicePipeline", lambda **kwargs: kwargs)
+
+    settings = cli.Settings(
+        _env_file=None,
+        llm_api_key="secret",
+        metrics_path=tmp_path / "turns.jsonl",
+        speaker_enabled=False,
+    )
+
+    _, pipeline, _ = cli.build_pipeline(settings)
+
+    assert pipeline["speaker_resolver"] is None
+    assert pipeline["speaker_directory"] is None

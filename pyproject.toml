@@ -30,6 +30,9 @@ local = [
   "faster-whisper==1.2.1",
   "piper-tts==1.6.0",
 ]
+speaker = [
+  "speechbrain>=1.0",
+]
 
 [project.scripts]
 voice-mvp = "voice_interaction.cli:main"

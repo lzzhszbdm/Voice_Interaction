@@ -71,6 +71,36 @@ def test_latency_summary_groups_records_and_reports_percentiles() -> None:
     )
 
 
+def test_latency_summary_separates_asr_callback_speaker_and_stage_completion() -> None:
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    script_path = Path(__file__).parents[1] / "scripts" / "summarize_latency.py"
+    spec = spec_from_file_location("summarize_latency_split_for_test", script_path)
+    assert spec is not None and spec.loader is not None
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    records = [
+        {
+            "metadata": {"experiment": "split"},
+            "error": None,
+            "timestamps_ns": {
+                "endpoint_detected_ns": 1_000_000_000,
+                "asr_final_callback_ns": 1_400_000_000,
+                "speaker_identification_started_ns": 1_050_000_000,
+                "speaker_identification_completed_ns": 1_900_000_000,
+                "asr_stage_complete_ns": 2_000_000_000,
+            },
+        }
+    ]
+
+    stages = module.summarize_records(records, ("experiment",))[("split",)]["stages"]
+
+    assert stages["asr_endpoint_to_final_callback_ms"]["p50_ms"] == 400.0
+    assert stages["speaker_endpoint_to_completed_ms"]["p50_ms"] == 900.0
+    assert stages["asr_endpoint_to_stage_complete_ms"]["p50_ms"] == 1_000.0
+
+
 def test_latency_summary_rejects_empty_input(tmp_path: Path, capsys) -> None:
     from importlib.util import module_from_spec, spec_from_file_location
 

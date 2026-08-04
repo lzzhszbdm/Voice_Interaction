@@ -16,6 +16,21 @@ def test_messages_preserve_submitted_user_assistant_order() -> None:
     assert context.conversation_id == "conversation-test"
 
 
+def test_speaker_label_is_stored_on_user_history_messages() -> None:
+    context = ConversationContext(conversation_id="conversation-group")
+    context.commit(
+        "I am in Shanghai",
+        "I remember",
+        speaker_id="speaker-0",
+        speaker_label="Speaker A",
+    )
+
+    assert context.messages() == [
+        {"role": "user", "content": "[Speaker A] I am in Shanghai"},
+        {"role": "assistant", "content": "I remember"},
+    ]
+
+
 def test_context_keeps_only_the_latest_max_turns() -> None:
     context = ConversationContext(max_turns=2)
     for index in range(3):
